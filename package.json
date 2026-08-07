@@ -9,7 +9,7 @@
     "open": "node server.mjs --open",
     "test": "node test.mjs"
   },
-  "engines": { "node": ">=22" },
-  "files": ["server.mjs", "public", "README.md", "CONTRACT.md"],
+  "engines": { "node": ">=22.13.0" },
+  "files": ["server.mjs", "test.mjs", "public", "README.md", "CONTRACT.md"],
   "license": "MIT"
 }

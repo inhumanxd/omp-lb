@@ -15,10 +15,11 @@ Quota is read from omp's own cached usage reports — omp-lb does **not** proxy 
 
 ## Requirements
 
-- **Node ≥ 22** (uses the built-in `node:sqlite`). Check with `node --version`.
-- **omp** installed (so `~/.omp/agent/agent.db` exists).
+- **Node ≥ 22.13.0** — that is the release where the built-in `node:sqlite` stopped needing
+  `--experimental-sqlite`. Check with `node --version`. Node 23, 24 and newer are fine too.
+- **omp** installed (so `~/.omp/agent/agent.db` exists), or any `agent.db` you point `OMP_DB` at.
 
-No `npm install` needed — there are no dependencies.
+No `npm install` needed — there are no dependencies. Works on macOS, Linux and Windows.
 
 ---
 
@@ -54,11 +55,11 @@ nohup node server.mjs >/tmp/omp-lb.log 2>&1 &
 - **Background / another terminal:**
 
 ```bash
-# by port (most reliable)
+# macOS / Linux — by port (most reliable)
 lsof -ti:8787 | xargs kill
 
-# or by process
-pkill -f "omp-lb/server.mjs"
+# Windows (PowerShell)
+Get-NetTCPConnection -LocalPort 8787 | ForEach-Object { Stop-Process -Id $_.OwningProcess }
 ```
 
 ---
@@ -77,6 +78,7 @@ pkill -f "omp-lb/server.mjs"
 | --- | --- |
 | `OMP_DB` | Path to `agent.db` (default `~/.omp/agent/agent.db`); the sibling `history.db`, `models.db`, `config.yml`, `models.yml` are picked up from the same folder |
 | `OMP_LB_PORT` | Default port (overridden by `--port`) |
+| `OMP_LB_BACKUP_DIR` | Where snapshots are written (default: an `omp-lb-backups/` folder beside `agent.db`) |
 
 Examples:
 
@@ -99,8 +101,11 @@ omp-lb --open        # run from anywhere
 ## Notes
 
 - **Loopback only.** It binds `127.0.0.1` — nothing is exposed to your network. Each person runs their own.
-- **Backups.** Every write (and startup, unless `--no-backup`) makes a `VACUUM INTO` snapshot in `./backups/`
-  (the newest 20 are kept). Restore by copying a snapshot back over `~/.omp/agent/agent.db` while omp is closed.
+- **Backups.** Every write (and startup, unless `--no-backup`) makes a `VACUUM INTO` snapshot in
+  `omp-lb-backups/`, created **next to your `agent.db`** (so `~/.omp/agent/omp-lb-backups/` by default)
+  — never inside the install directory, which is read-only under `npm install -g`. Override with
+  `OMP_LB_BACKUP_DIR`. The newest 20 are kept. Restore by copying a snapshot back over
+  `~/.omp/agent/agent.db` while omp is closed.
 - **omp must reload to see changes.** A running omp session loads credentials into memory at startup and only
   re-reads on login/logout/refresh. Enable/disable changes reliably affect **new** sessions — restart omp or
   start a new session to apply them mid-flight. The status bar shows whether an omp process is running.
@@ -111,11 +116,26 @@ omp-lb --open        # run from anywhere
 
 ## Share it with the team
 
-Copy the whole `omp-lb/` folder (it includes `public/` and the fonts), then on each machine:
+Copy the whole `omp-lb/` folder (it includes `public/` and the fonts), or install it globally —
+both work the same, and neither writes anything into the install directory:
 
 ```bash
-node server.mjs --open     # needs Node ≥ 22; nothing else to install
+node server.mjs --open     # from the folder
+npm install -g . && omp-lb --open
 ```
+
+Nothing is machine-specific: paths come from `os.homedir()` (override with `OMP_DB`), the port is
+configurable, and every user gets their own loopback instance reading their own `~/.omp/agent`.
+
+### Verify an install
+
+```bash
+npm test
+```
+
+`test.mjs` builds a synthetic `agent.db` in a temp folder, starts the server against it on an
+ephemeral port, exercises every endpoint (including the destructive ones), and cleans up. It never
+touches your real omp data, and needs no server running beforehand.
 
 ---
 
@@ -125,6 +145,6 @@ node server.mjs --open     # needs Node ≥ 22; nothing else to install
 | --- | --- |
 | `port 8787 is in use` | `node server.mjs --port 8788` (it suggests the next port too) |
 | `agent.db not found` | Make sure omp is installed, or set `OMP_DB=/path/to/agent.db` |
-| `needs Node >= 22` | Upgrade Node (`node --version` must be 22+) |
+| `needs Node >= 22.13.0` | Upgrade Node. On 22.5–22.12 `node:sqlite` exists but is flagged; omp-lb refuses rather than half-working |
 | History/Models tabs empty | `history.db` / `models.db` missing in the data dir — other tabs still work |
 | Changes not reflected in omp | Restart omp / start a new session (see notes above) |

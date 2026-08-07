@@ -17,14 +17,22 @@ import { execSync, spawn } from "node:child_process";
 const VERSION = "1.0.0";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// ---- node:sqlite guard ----------------------------------------------------
+// ---- runtime guard --------------------------------------------------------
+// node:sqlite landed in v22.5.0 behind --experimental-sqlite and was unflagged in v22.13.0.
+const MIN_NODE = "22.13.0";
+{
+  const [a, b, c] = process.versions.node.split(".").map(Number);
+  const [x, y, z] = MIN_NODE.split(".").map(Number);
+  if (a < x || (a === x && (b < y || (b === y && c < z)))) {
+    console.error(`omp-lb needs Node >= ${MIN_NODE} (for built-in node:sqlite).\nCurrent: Node ${process.versions.node}. Upgrade Node and retry.`);
+    process.exit(1);
+  }
+}
 let DatabaseSync;
 try {
   ({ DatabaseSync } = await import("node:sqlite"));
-} catch {
-  console.error(
-    `omp-lb needs Node >= 22 with built-in node:sqlite.\nCurrent: Node ${process.versions.node}. Upgrade Node and retry.`,
-  );
+} catch (e) {
+  console.error(`omp-lb cannot load node:sqlite on Node ${process.versions.node}: ${e.message}\nThis build of Node was compiled without SQLite. Use an official Node >= ${MIN_NODE} build.`);
   process.exit(1);
 }
 
@@ -42,12 +50,17 @@ Usage: node server.mjs [options]
   --version         print version
   --help            this help
 
-Env: OMP_DB (path to agent.db), OMP_LB_PORT`);
+Env: OMP_DB (path to agent.db), OMP_LB_PORT, OMP_LB_BACKUP_DIR`);
   process.exit(0);
 }
 if (hasFlag("--version")) { console.log(VERSION); process.exit(0); }
 
-const PORT = Number(flagVal("--port") || process.env.OMP_LB_PORT || 8787);
+const rawPort = flagVal("--port") ?? process.env.OMP_LB_PORT ?? "8787";
+const PORT = Number(rawPort);
+if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
+  console.error(`invalid port: ${rawPort} (expected an integer 0-65535)`);
+  process.exit(1);
+}
 const HOST = "127.0.0.1";
 const AGENT_DB = process.env.OMP_DB || path.join(os.homedir(), ".omp", "agent", "agent.db");
 const DATA_DIR = path.dirname(AGENT_DB);
@@ -56,14 +69,19 @@ const MODELS_DB = path.join(DATA_DIR, "models.db");
 const CONFIG_YML = path.join(DATA_DIR, "config.yml");
 const MODELS_YML = path.join(DATA_DIR, "models.yml");
 const PUBLIC_DIR = path.join(__dirname, "public");
-const BACKUP_DIR = path.join(__dirname, "backups");
+const BACKUP_DIR = process.env.OMP_LB_BACKUP_DIR || path.join(DATA_DIR, "omp-lb-backups");
 const BACKUP_KEEP = 20;
 
 if (!fs.existsSync(AGENT_DB)) {
   console.error(`agent.db not found at ${AGENT_DB}\nIs omp installed? Set OMP_DB=/path/to/agent.db`);
   process.exit(1);
 }
-fs.mkdirSync(BACKUP_DIR, { recursive: true });
+try {
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+} catch (e) {
+  console.error(`cannot create backup dir ${BACKUP_DIR}: ${e.message}\nSet OMP_LB_BACKUP_DIR to a writable path.`);
+  process.exit(1);
+}
 
 // ---- db handles (agent rw; history/models ro; tolerate missing) -----------
 function openDb(p, readOnly) {
@@ -333,7 +351,14 @@ function readConfig() {
     paths: { agentDb: AGENT_DB, historyDb: HISTORY_DB, modelsDb: MODELS_DB, configYml: CONFIG_YML, modelsYml: MODELS_YML, dataDir: DATA_DIR },
   };
 }
-function ompPids() { try { const o = execSync("pgrep -x omp || true", { encoding: "utf8" }).trim(); return o ? o.split(/\s+/) : []; } catch { return []; } }
+function ompPids() {
+  const run = (cmd) => execSync(cmd, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    if (process.platform === "win32") return [...run('tasklist /FI "IMAGENAME eq omp.exe" /NH /FO CSV').matchAll(/^"omp\.exe","(\d+)"/gim)].map((m) => m[1]);
+    const o = run("pgrep -x omp || true").trim();
+    return o ? o.split(/\s+/) : [];
+  } catch { return []; }
+}
 function overview() {
   const accounts = listAccounts();
   const active = accounts.filter((a) => !a.disabled).length;
@@ -409,7 +434,7 @@ server.on("error", (e) => {
   process.exit(1);
 });
 server.listen(PORT, HOST, () => {
-  const url = `http://${HOST}:${PORT}`;
+  const url = `http://${HOST}:${server.address().port}`;
   console.log(`\n  omp-lb v${VERSION}  ${url}`);
   console.log(`  agent.db: ${AGENT_DB}`);
   console.log(`  history: ${historyDb ? "ok" : "missing"} · models: ${modelsDb ? "ok" : "missing"}\n`);
