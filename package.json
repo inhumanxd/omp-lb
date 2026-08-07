@@ -1,0 +1,15 @@
+{
+  "name": "omp-lb",
+  "version": "1.0.0",
+  "description": "Local control panel for omp — accounts, quota, sessions, models, usage. Reads ~/.omp/agent. Zero dependencies.",
+  "type": "module",
+  "bin": { "omp-lb": "server.mjs" },
+  "scripts": {
+    "start": "node server.mjs",
+    "open": "node server.mjs --open",
+    "test": "node test.mjs"
+  },
+  "engines": { "node": ">=22" },
+  "files": ["server.mjs", "public", "README.md", "CONTRACT.md"],
+  "license": "MIT"
+}
