@@ -121,10 +121,11 @@ nav.nav button:hover { color: var(--fg); background: var(--muted2); }
 nav.nav button:hover svg { opacity: 1; }
 nav.nav button.active { background: var(--muted); color: var(--fg); }
 nav.nav button.active svg { opacity: 1; color: var(--primary); }
-.side-foot { display: flex; flex-direction: column; gap: 6px; padding: 12px 9px 2px; border-top: 1px solid var(--hairline); font-size: 11px; color: var(--faint); }
-.side-foot .it { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.side-foot .it b { color: var(--mut); font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.side-foot .sep { opacity: .6; }
+.side-foot { display: flex; flex-direction: column; gap: 7px; padding: 12px 9px 4px; border-top: 1px solid var(--hairline); font-size: 10.5px; letter-spacing: .01em; color: var(--faint); font-variant-numeric: tabular-nums; }
+.side-foot .it { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.side-foot .it b { color: var(--mut); font-weight: 550; overflow: hidden; text-overflow: ellipsis; }
+.side-foot .it #sbOmp { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.side-foot .sep { opacity: .55; }
 .live { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); flex: none; }
 .live.amber { background: var(--amber); box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 22%, transparent); }
 .live.idle { background: var(--zinc); box-shadow: none; }
@@ -393,7 +394,7 @@ pre.code { background: var(--bg2); border: 1px solid var(--border); border-radiu
 .chat-msg.err { display: flex; align-items: center; gap: 10px; background: color-mix(in srgb, var(--red) 9%, transparent); border: 1px solid color-mix(in srgb, var(--red) 28%, transparent); color: var(--red); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px; }
 .chat-msg.err span { flex: 1; overflow-wrap: anywhere; }
 .chat-sug { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 10px; flex: none; }
-.chat-sug .chip { cursor: pointer; transition: .14s; }
+.chat-sug .chip { cursor: pointer; transition: .14s; background: transparent; border: 1px solid var(--border); color: var(--mut); border-radius: 999px; padding: 4px 11px; font-size: 11.5px; line-height: 1.4; }
 .chat-sug .chip:hover { background: var(--primary-soft); border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); color: var(--fg); }
 .chat-foot { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); background: var(--card2); align-items: flex-end; flex: none; }
 .chat-foot textarea.input { flex: 1; resize: none; max-height: 110px; font-size: 12.5px; line-height: 1.45; }

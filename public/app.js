@@ -215,7 +215,7 @@ function buildNav() {
 }
 
 async function refreshStatusbar() {
-  try { const o = store.overview || (await store.load()); document.getElementById("sbVer").textContent = "v" + o.version; document.getElementById("sbSync").textContent = new Date(o.generatedAt).toLocaleTimeString(); document.getElementById("sbDb").textContent = o.paths.agentDb.replace(/^.*\//, ""); const running = o.ompPids.length; document.getElementById("sbLive").className = "live" + (running ? " amber" : " idle"); document.getElementById("sbOmp").innerHTML = `${icons.power}<b>omp:</b> ${running ? "running (" + running + ")" : "idle"}`; } catch {}
+  try { const o = store.overview || (await store.load()); document.getElementById("sbVer").textContent = "v" + o.version; document.getElementById("sbSync").textContent = new Date(o.generatedAt).toLocaleTimeString(); document.getElementById("sbDb").textContent = o.paths.agentDb.replace(/^.*\//, ""); const running = o.ompPids.length; document.getElementById("sbLive").className = "live" + (running ? " amber" : " idle"); document.getElementById("sbOmp").innerHTML = `<b>omp</b>${running ? "running · " + running : "idle"}`; } catch {}
 }
 
 /* ---------------- command palette (⌘K) ---------------- */
