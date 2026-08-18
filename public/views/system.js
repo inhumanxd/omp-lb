@@ -1,5 +1,5 @@
 // System: appearance, usage cache, backups, omp configuration, and about.
-import { api, fmt, ui, icons, actions, store, setTheme, toggleBlur, setAccent, ACCENTS } from "../app.js";
+import { api, fmt, ui, icons, actions, store, setTheme, toggleBlur, setAccent, ACCENTS, applyTheme, applyBlur, applyAccent } from "../app.js";
 
 function cacheTable(entries) {
   if (!entries.length) return ui.empty("Cache is empty.", icons.database);
@@ -69,6 +69,7 @@ export async function render() {
 }
 
 export function mount(root) {
+  applyTheme(); applyBlur(); applyAccent(); // sync .active/.on state onto freshly rendered controls
   root.addEventListener("click", async (e) => {
     const ac = e.target.closest("[data-accent-opt]"); if (ac) return setAccent(ac.dataset.accentOpt);
     const t = e.target.closest("[data-theme-opt]"); if (t) return setTheme(t.dataset.themeOpt);

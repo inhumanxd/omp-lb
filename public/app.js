@@ -142,7 +142,7 @@ export const actions = {
 /* ---------------- theme + privacy ---------------- */
 const THEME_KEY = "omp-lb-theme", BLUR_KEY = "omp-lb-blur", ACCENT_KEY = "omp-lb-accent";
 export function applyTheme() {
-  const t = localStorage.getItem(THEME_KEY) || "system";
+  const t = localStorage.getItem(THEME_KEY) || "dark"; // Celestial default: deep dark spaces
   const dark = t === "system" ? matchMedia("(prefers-color-scheme: dark)").matches : t === "dark";
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   document.getElementById("themeBtn").innerHTML = t === "dark" ? icons.moon : t === "light" ? icons.sun : icons.monitor;
@@ -156,6 +156,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 
 /* ---------------- accent ---------------- */
 export const ACCENTS = [
+  { id: "celestial", label: "Celestial", c1: "#25b0bc", c2: "#e95378" },
   { id: "aurora", label: "Aurora", c1: "#22d3ee", c2: "#3b82f6" },
   { id: "sunset", label: "Sunset", c1: "#fb7185", c2: "#ef4444" },
   { id: "emerald", label: "Emerald", c1: "#34d399", c2: "#0891b2" },
@@ -164,8 +165,8 @@ export const ACCENTS = [
   { id: "mono", label: "Mono", c1: "#a1a1aa", c2: "#52525b" },
 ];
 export function applyAccent() {
-  const a = localStorage.getItem(ACCENT_KEY) || "aurora";
-  document.documentElement.dataset.accent = ACCENTS.some((x) => x.id === a) ? a : "aurora";
+  const a = localStorage.getItem(ACCENT_KEY) || "celestial";
+  document.documentElement.dataset.accent = ACCENTS.some((x) => x.id === a) ? a : "celestial";
   document.querySelectorAll("[data-accent-opt]").forEach((b) => b.classList.toggle("active", b.dataset.accentOpt === document.documentElement.dataset.accent));
 }
 export function setAccent(id) { localStorage.setItem(ACCENT_KEY, id); applyAccent(); }

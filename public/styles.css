@@ -8,8 +8,8 @@
    keyboard-first (⌘K). Tokens are the single source of truth. */
 
 /* ---- accent palettes (orthogonal to light/dark; user-switchable) ---- */
-:root, html[data-accent="aurora"]  { --acc1: #22d3ee; --acc2: #3b82f6; }
-html[data-accent="sunset"]   { --acc1: #fb7185; --acc2: #ef4444; }
+:root, html[data-accent="celestial"] { --acc1: #25b0bc; --acc2: #e95378; }
+html[data-accent="aurora"]   { --acc1: #22d3ee; --acc2: #3b82f6; }
 html[data-accent="emerald"]  { --acc1: #34d399; --acc2: #0891b2; }
 html[data-accent="magenta"]  { --acc1: #e879f9; --acc2: #c026d3; }
 html[data-accent="violet"]   { --acc1: #818cf8; --acc2: #7c3aed; }
@@ -49,6 +49,18 @@ html[data-theme="dark"] {
   --shadow-lg: 0 28px 70px -16px rgba(0, 0, 0, .75);
   --card-hl: inset 0 1px 0 rgba(255, 255, 255, .035);
   --bar-track: #1d222c;
+}
+/* Celestial (apvarun.celestial) — complete "deep dark spaces" vibe, mapped 1:1
+   from the VS Code theme: editor #0b0c0f, sidebar #0E0F13, widgets #1b1c25,
+   inputs #2E303E, fg #D5D8DA, slate #6C6F93, rose #E95378, terminal semantics. */
+html[data-theme="dark"][data-accent="celestial"] {
+  --bg: #0b0c0f; --bg2: #0e0f13; --card: #14151b; --card2: #181922;
+  --muted: #23252f; --muted2: #1b1c25; --border: #22252e; --border2: #2e303e; --hairline: rgba(213, 216, 218, .06);
+  --fg: #d5d8da; --fg2: #b6bac2; --mut: #8b90a3; --faint: #6c6f93;
+  --grid: rgba(213, 216, 218, .03);
+  --primary: #e95378; --primary-fg: #06060c; --primary-strong: #e9436d; --primary-soft: color-mix(in srgb, #e95378 16%, #0b0c0f);
+  --green: #29d398; --amber: #fab795; --orange: #f09483; --red: #f43e5c; --sky: #26bbd9; --zinc: #6c6f93; --violet: #b877db; --teal: #59e1e3; --pink: #ee64ac;
+  --bar-track: #22252e;
 }
 
 /* inline icons (svgs with no explicit size) must not balloon in dense content */
