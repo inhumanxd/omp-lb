@@ -134,14 +134,34 @@ function buildFixture({ withAccounts = true, withSidecars = true, withSessions =
     fs.writeFileSync(path.join(data, "models.yml"), "providers:\n  anthropic: {}\n");
   }
   if (withSessions) makeSessions(path.join(data, "sessions"));
-  return { root: dir, data, agentDb: path.join(data, "agent.db"), backupDir: path.join(dir, "backups") };
+  // Stub `omp` binary for /api/chat: validates plumbing, proves OMP_LB_URL reaches the live
+  // server, and emits a canned --mode json event stream. POSIX shebang; chat stream test is
+  // skipped on win32 (validation tests still run everywhere).
+  const ompBin = path.join(dir, "omp-stub.mjs");
+  fs.writeFileSync(ompBin, `#!/usr/bin/env node
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const a = process.argv.slice(2);
+const val = (f) => a[a.indexOf(f) + 1];
+const model = val("--model"), ext = val("-e") || "", sys = val("--system-prompt") || "";
+const r = await fetch(process.env.OMP_LB_URL + "/api/overview").then((x) => x.json()).catch(() => null);
+out({ type: "message_start", message: { role: "assistant" } });
+out({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "checking " } });
+out({ type: "tool_execution_start", toolCallId: "t1", toolName: "lb", args: { path: "overview" }, intent: "fetch overview" });
+out({ type: "tool_execution_end", toolCallId: "t1", toolName: "lb", result: {}, isError: false });
+const reply = ["STUB", "model=" + model, "ext=" + (ext.endsWith("chat-ext.mjs") ? "ok" : "missing"),
+  "lock=" + (sys.includes("one tool: lb") ? "ok" : "missing"), "api=" + (r && r.accounts ? r.accounts.total : "fail")].join(" ");
+out({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: reply } });
+out({ type: "message_end", message: { role: "assistant", model, usage: { totalTokens: 42, cost: { total: 0.001 } }, content: [] } });
+out({ type: "agent_end" });
+`, { mode: 0o755 });
+  return { root: dir, data, agentDb: path.join(data, "agent.db"), backupDir: path.join(dir, "backups"), ompBin };
 }
 
 // ---- server harness -------------------------------------------------------
 function startServer(fx, extraArgs = []) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [SERVER, "--port", "0", ...extraArgs], {
-      env: { ...process.env, OMP_DB: fx.agentDb, OMP_LB_BACKUP_DIR: fx.backupDir, OMP_LB_PORT: "" },
+      env: { ...process.env, OMP_DB: fx.agentDb, OMP_LB_BACKUP_DIR: fx.backupDir, OMP_LB_PORT: "", OMP_LB_OMP_BIN: fx.ompBin || "" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "", err = "";
@@ -212,6 +232,40 @@ try {
   ok(cache.entries.length === 2 && cache.entries.some((e) => e.kind === "usage"), `cache: ${cache.entries.length} entries, usage kind tagged`);
   const cfg = await get("/api/config");
   ok(cfg.configYml.includes("modelRoles") && cfg.paths.agentDb === fx.agentDb, `config: yml + paths point at the fixture`);
+
+  // ---- chat (SSE endpoint + locked tool extension) ----
+  const chatStream = async (b) => {
+    const res = await fetch(srv.base + "/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) });
+    if ((res.headers.get("content-type") || "").includes("json")) return { status: res.status, json: await res.json(), events: [] };
+    const text = await res.text();
+    return { status: res.status, events: [...text.matchAll(/^data: (.*)$/gm)].map((m) => JSON.parse(m[1])) };
+  };
+  let cv = await chatStream({ messages: [{ role: "user", content: "hi" }] });
+  ok(cv.status === 400 && cv.json.error === "model required", `chat: missing model -> 400`);
+  cv = await chatStream({ model: "anthropic/claude-sonnet-4", messages: [{ role: "assistant", content: "hi" }] });
+  ok(cv.status === 400 && /user message/.test(cv.json.error), `chat: no trailing user message -> 400`);
+  if (process.platform !== "win32") {
+    const cr = await chatStream({ model: "anthropic/claude-sonnet-4", messages: [{ role: "user", content: "quota?" }] });
+    const done = cr.events.find((e) => e.t === "done");
+    const tool = cr.events.find((e) => e.t === "tool");
+    ok(cr.status === 200 && cr.events.filter((e) => e.t === "delta").length >= 2 && tool?.path === "overview", `chat: SSE stream carries deltas + tool lifecycle`);
+    ok(!!done && done.reply.includes("model=anthropic/claude-sonnet-4") && done.reply.includes("ext=ok") && done.reply.includes("lock=ok"), `chat: omp invoked with model + chat-ext + locked system prompt`);
+    ok(!!done && done.reply.includes("api=3"), `chat: OMP_LB_URL reaches the live server from the spawned process`);
+    ok(!!done && done.usage?.tokens === 42 && Math.abs(done.usage.costUsd - 0.001) < 1e-9, `chat: usage passthrough`);
+  }
+  // chat-ext contract: read-only whitelist against the live server
+  process.env.OMP_LB_URL = srv.base;
+  const defs = [];
+  const fakePi = { zod: { object: (o) => o, string: () => ({ describe: () => ({}) }) }, setLabel: () => {}, registerTool: (d) => defs.push(d), on: () => {} };
+  (await import("./chat-ext.mjs")).default(fakePi);
+  const lb = defs.find((d) => d.name === "lb");
+  ok(!!lb && lb.loadMode === "essential", `chat-ext: registers essential lb tool`);
+  ok((await lb.execute("t", { path: "overview" })).content[0].text.includes('"accounts"'), `chat-ext: lb fetches live overview JSON`);
+  ok((await lb.execute("t", { path: "search?q=regression" })).content[0].text.includes(SID), `chat-ext: query paths pass through`);
+  const rejects = async (p) => { try { await lb.execute("t", { path: p }); return false; } catch { return true; } };
+  ok(await rejects("account/reveal"), `chat-ext: non-whitelisted path rejected`);
+  ok(await rejects("../server.mjs"), `chat-ext: traversal rejected`);
+  ok(await rejects("sessions/../../etc"), `chat-ext: crafted session id rejected`);
 
   // ---- mutations ----
   const target = primary;

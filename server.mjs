@@ -331,6 +331,90 @@ function listModels() {
   return { roles: parseRoles(), providers, modelsYml };
 }
 
+// ---- chat (embedded assistant; shells out to the omp CLI, locked to the lb tool) ----
+const OMP_BIN = process.env.OMP_LB_OMP_BIN || "omp";
+const CHAT_EXT = path.join(__dirname, "chat-ext.mjs");
+const CHAT_TIMEOUT_MS = 180000;
+const CHAT_SYSTEM = `You are the omp-lb assistant, embedded in omp-lb — a local browser dashboard for the omp coding agent. You analyze the user's own omp data: accounts and quota, usage and cost, session history, and the model catalog.
+
+You have exactly one tool: lb. It performs read-only GET queries against the dashboard's own API and returns JSON. Paths:
+- overview — totals: accounts (+quota), sessions, prompts, recent prompts, model counts, roles, whether omp is running
+- accounts — every credential: provider, email, enabled/disabled, expiry, live quota windows (usedFraction is 0..1, resetsAt)
+- usage — accounts+quota, per-model recency (modelUsage), prompt activity per day (activity)
+- cost — lifetime accounting: totals plus byModel and daily arrays (cost in USD, tokens, messages, prompts)
+- sessions?limit=&offset=&q= — session list: title, project slug, counts, cost, models, startedAt/endedAt
+- sessions/<id> — full transcript timeline of one session (user prompts, assistant replies, tool calls)
+- search?q= — full-text search over every user prompt ever typed
+- models — model catalog per provider + configured model roles
+- cache — omp's cache entries · config — omp config files/settings · backups — omp-lb snapshots
+Timestamps named first/last/createdAt/updatedAt/lastUsedAt are unix SECONDS; expires/resetsAt/quotaFetchedAt/startedAt/endedAt/mtime are unix MILLISECONDS. Query as many paths as you need, but prefer targeted queries (search?q=, sessions/<id>, sessions?q=) over dumping everything.
+
+Scope: you may ONLY discuss and analyze this omp data. For anything else (writing code, general knowledge, the wider filesystem), refuse in one sentence and restate what you can do.
+
+UI actions — you can render clickable buttons in the dashboard by emitting these tokens, each on its own line, never inside backticks:
+- [[nav:dashboard|Open dashboard]] · [[nav:accounts|View accounts]] · [[nav:models|Model catalog]] · [[nav:usage|Usage]] · [[nav:system|System]]
+- [[nav:sessions/<sessionId>|Open that session]] — deep-link one session
+- [[filter:sessions?q=<term>|Show matching sessions]] — open the sessions view pre-filtered
+- [[act:disable/<accountId>|Disable <name>]] · [[act:enable/<accountId>|Enable <name>]] · [[act:keep-only/<accountId>:<provider>|Use only <name>]] · [[act:backup|Back up now]] — these run ONLY when the user clicks. Propose them when relevant (e.g. an exhausted account); never claim you performed one.
+Emit each token bare on its own line — no surrounding tags (no <actions>), no code fences, no quotes. Use nav/filter buttons liberally so the user can jump straight to whatever you describe.
+
+Style: concise and factual. Markdown allowed: bold, bullet lists, \`code\`; no headings deeper than ###. Round money to cents; use K/M for token counts. Every number you cite must come from tool output — never invent data. If the data cannot answer, say exactly what is missing.`;
+
+function chatPrompt(messages) {
+  const last = messages[messages.length - 1];
+  const hist = messages.slice(0, -1);
+  if (!hist.length) return last.content;
+  return "Conversation so far:\n" + hist.map((m) => (m.role === "user" ? "User: " : "Assistant: ") + m.content).join("\n\n") + "\n\nNew user question: " + last.content;
+}
+
+// Streams SSE events: {t:"delta",text} {t:"status",text} {t:"tool",name,path,intent}
+// {t:"tool_end",ok} then {t:"done",reply,usage,ms} or {t:"error",message}.
+function streamChat(res, { model, messages }, port) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+  const emit = (o) => res.write("data: " + JSON.stringify(o) + "\n\n");
+  const args = [
+    "-p", "--mode", "json", "--no-extensions", "-e", CHAT_EXT, "--no-session", "--no-skills", "--no-rules", "--no-title",
+    "--model", model, "--system-prompt", CHAT_SYSTEM, "--max-time", String(Math.floor(CHAT_TIMEOUT_MS / 1000) - 10),
+    chatPrompt(messages),
+  ];
+  const started = Date.now();
+  let child;
+  try {
+    child = spawn(OMP_BIN, args, { cwd: os.tmpdir(), env: { ...process.env, OMP_LB_URL: "http://127.0.0.1:" + port }, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (e) { emit({ t: "error", message: e.message }); return res.end(); }
+  let buf = "", errText = "", reply = "", usage = null, done = false;
+  const finish = (last) => { if (done) return; done = true; clearTimeout(timer); emit(last); res.end(); };
+  const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} finish({ t: "error", message: `chat timed out after ${CHAT_TIMEOUT_MS / 1000}s` }); }, CHAT_TIMEOUT_MS);
+  res.on("close", () => { done = true; clearTimeout(timer); try { child.kill("SIGKILL"); } catch {} });
+  child.stderr.on("data", (d) => (errText += d));
+  child.stdout.on("data", (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (!line.trim()) continue;
+      let ev; try { ev = JSON.parse(line); } catch { continue; }
+      if (ev.type === "message_update") {
+        const a = ev.assistantMessageEvent || {};
+        if (a.type === "text_delta" && a.delta) { reply += a.delta; emit({ t: "delta", text: a.delta }); }
+        else if (a.type === "text_start" && reply) { reply += "\n\n"; emit({ t: "delta", text: "\n\n" }); }
+        else if (a.type === "thinking_start") emit({ t: "status", text: "thinking" });
+        else if (a.type === "thinking_end") emit({ t: "status", text: "" });
+      } else if (ev.type === "tool_execution_start") emit({ t: "tool", name: ev.toolName, path: ev.args?.path || "", intent: ev.intent || "" });
+      else if (ev.type === "tool_execution_end") emit({ t: "tool_end", ok: !ev.isError });
+      else if (ev.type === "message_end" && ev.message?.role === "assistant" && ev.message.usage) {
+        const u = ev.message.usage;
+        usage = { costUsd: (usage?.costUsd || 0) + (u.cost?.total || 0), tokens: (usage?.tokens || 0) + (u.totalTokens || 0), model: ev.message.model || model };
+      }
+    }
+  });
+  child.on("error", (e) => finish({ t: "error", message: e.code === "ENOENT" ? `omp CLI not found (${OMP_BIN}); install omp or set OMP_LB_OMP_BIN` : e.message }));
+  child.on("close", (code) => {
+    if (code === 0 && reply.trim()) return finish({ t: "done", reply: reply.trim(), usage, ms: Date.now() - started });
+    finish({ t: "error", message: (errText.replace(/Working\.\.\./g, "").trim() || "omp exited with code " + code).slice(-1500) });
+  });
+}
+
 // ---- cache / config / overview --------------------------------------------
 function listCache() {
   const now = Date.now();
@@ -421,6 +505,16 @@ const server = http.createServer(async (req, res) => {
       if (p === "/api/cache/delete") { deleteCache(String(body.key || "")); return send(res, 200, { ok: true, entries: listCache() }); }
       if (p === "/api/cache/clear") { clearCache(String(body.scope || "usage")); return send(res, 200, { ok: true, entries: listCache() }); }
       if (p === "/api/backup") return send(res, 200, { ok: true, path: backup(), backups: listBackups() });
+      if (p === "/api/chat") {
+        const model = String(body.model || "").trim();
+        const messages = (Array.isArray(body.messages) ? body.messages : [])
+          .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
+          .map((m) => ({ role: m.role, content: m.content.slice(0, 8000) }))
+          .slice(-16);
+        if (!model) return send(res, 400, { error: "model required" });
+        if (!messages.length || messages[messages.length - 1].role !== "user") return send(res, 400, { error: "messages must end with a user message" });
+        return streamChat(res, { model, messages }, server.address().port);
+      }
     }
     send(res, 404, { error: "not found" });
   } catch (e) { send(res, 500, { error: String((e && e.message) || e) }); }

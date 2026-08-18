@@ -48,6 +48,11 @@ export const icons = {
   key: I('<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.5 12.5 8-8M16 7l3 3"/>'),
   database: I('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>'),
   check: I('<path d="M20 6 9 17l-5-5"/>'),
+  chat: I('<path d="M12 3a9 9 0 0 1 9 9 8.7 8.7 0 0 1-9 8.6 9.9 9.9 0 0 1-3.7-.7L3 21l1.2-4.2A8.4 8.4 0 0 1 3 12a9 9 0 0 1 9-9Z"/>'),
+  send: I('<path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>'),
+  stop: I('<rect x="6" y="6" width="12" height="12" rx="2"/>'),
+  x: I('<path d="M18 6 6 18M6 6l12 12"/>'),
+  expand: I('<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>'),
 };
 
 /* ---------------- UI builders (html strings) ---------------- */
@@ -207,6 +212,254 @@ async function refreshStatusbar() {
   try { const o = store.overview || (await store.load()); document.getElementById("sbVer").textContent = "v" + o.version; document.getElementById("sbSync").textContent = new Date(o.generatedAt).toLocaleTimeString(); document.getElementById("sbDb").textContent = o.paths.agentDb.replace(/^.*\//, ""); const running = o.ompPids.length; document.getElementById("sbLive").className = "live" + (running ? " amber" : " idle"); document.getElementById("sbOmp").innerHTML = `${icons.power}<b>omp:</b> ${running ? "running (" + running + ")" : "idle"}`; } catch {}
 }
 
+/* ---------------- chat widget (assistant over everything omp-lb sees) ---------------- */
+// Streams from POST /api/chat (SSE). The model is locked to the read-only `lb` tool
+// server-side; buttons it proposes ([[nav|filter|act]]) run only on user click.
+const CHAT_KEY = "omp-lb-chat";
+const chat = { msgs: [], model: null, open: false, max: false, busy: false, err: null, live: null, catalog: null, abort: null };
+try { const s = JSON.parse(sessionStorage.getItem(CHAT_KEY) || "{}"); chat.msgs = s.msgs || []; chat.model = s.model || null; } catch {}
+const chatSave = () => { try { sessionStorage.setItem(CHAT_KEY, JSON.stringify({ msgs: chat.msgs.slice(-40), model: chat.model })); } catch {} };
+
+const CHAT_SUGGEST = {
+  dashboard: ["Give me a health summary of my omp setup", "How much did I spend this week?", "What did I work on recently?"],
+  accounts: ["Which account is closest to its quota limit?", "Any disabled or expired credentials?", "When do my quota windows reset?"],
+  sessions: ["What did I work on yesterday?", "Find my most expensive session", "Summarize my last session"],
+  models: ["Which models do I actually use?", "What model roles are configured?", "Which providers have the biggest catalogs?"],
+  usage: ["Break down my cost by model", "Is my prompt activity trending up?", "Which model did I use last?"],
+  system: ["Anything stale in omp's cache?", "When was my last backup?", "Summarize my omp config"],
+};
+const chatSuggestions = () => CHAT_SUGGEST[(location.hash.slice(1).split("/")[0]) || "dashboard"] || CHAT_SUGGEST.dashboard;
+
+/* minimal markdown + [[kind:target|label]] action buttons */
+function chatActBtn(kind, target, label) {
+  return `<button class="btn sm ghost chat-act" data-kind="${esc(kind)}" data-target="${esc(target)}">${esc(label)}</button>`;
+}
+function chatMd(src) {
+  const blocks = String(src ?? "").split("```");
+  let html = "";
+  for (let i = 0; i < blocks.length; i++) {
+    if (i % 2) { html += `<pre class="code">${esc(blocks[i].replace(/^[\w-]*\n/, ""))}</pre>`; continue; }
+    let out = "", inList = false;
+    for (const raw of blocks[i].split("\n")) {
+      const btns = [];
+      const stripped = raw.replace(/\[\[(nav|filter|act):([^|\]]+)\|([^\]]+)\]\]/g, (_, k, t, l) => { btns.push(chatActBtn(k, t.trim(), l.trim())); return ""; });
+      let h = esc(stripped).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+      const li = /^\s*[-•*]\s+(.*)$/.exec(h), hd = /^#{1,3}\s+(.*)$/.exec(h);
+      if (li) { if (!inList) { out += "<ul>"; inList = true; } out += `<li>${li[1]}${btns.join("")}</li>`; continue; }
+      if (inList) { out += "</ul>"; inList = false; }
+      if (hd) out += `<div class="h">${hd[1]}</div>`;
+      else if (h.trim() || btns.length) out += `<p>${h.trim()}${btns.length ? `<span class="chat-btns">${btns.join("")}</span>` : ""}</p>`;
+    }
+    if (inList) out += "</ul>";
+    html += out;
+  }
+  return html;
+}
+
+function chatTools(tools, live) {
+  if (!tools?.length) return "";
+  const chip = (t) => `<span class="chat-chip ${t.ok === false ? "bad" : t.ok ? "ok" : "run"}"><i></i>${esc(t.path || t.name || "lookup")}${t.intent ? `<em>${esc(t.intent)}</em>` : ""}</span>`;
+  if (live) return `<div class="chat-trace streaming">${tools.map(chip).join("")}</div>`;
+  return `<details class="chat-trace"><summary>${tools.length} data lookup${tools.length > 1 ? "s" : ""}</summary>${tools.map(chip).join("")}</details>`;
+}
+
+function chatMsgHtml(m, idx) {
+  if (m.role === "user") return `<div class="chat-msg user"><div class="bub">${esc(m.content).replace(/\n/g, "<br>")}</div></div>`;
+  const meta = m.usage ? `<span class="chat-meta">${m.usage.tokens ? fmt.num(m.usage.tokens) + " tok" : ""}${m.usage.costUsd ? " · $" + m.usage.costUsd.toFixed(4) : ""}</span>` : "";
+  return `<div class="chat-msg bot"><div class="mh">${icons.chat}<span>Assistant</span><span class="grow"></span>${meta}<button class="icon-btn sm chat-copy" data-i="${idx}" title="Copy">${icons.copy}</button></div>${chatTools(m.tools)}<div class="md">${chatMd(m.content)}</div></div>`;
+}
+
+function chatLiveHtml() {
+  const l = chat.live;
+  if (!l) return "";
+  const body = l.content ? `<div class="md">${chatMd(l.content)}</div>` : "";
+  const status = l.status || (l.content ? "" : "connecting");
+  return `<div class="chat-msg bot streaming" id="chatLive"><div class="mh">${icons.chat}<span>Assistant</span><span class="grow"></span></div>${chatTools(l.tools, true)}${body}${status || !l.content ? `<div class="chat-typing"><span class="dot"></span><span class="dot"></span><span class="dot"></span>${status ? `<i>${esc(status)}…</i>` : ""}</div>` : ""}</div>`;
+}
+
+function chatRender() {
+  const box = document.getElementById("chatMsgs");
+  if (!box) return;
+  const empty = !chat.msgs.length && !chat.live;
+  box.innerHTML = (empty
+    ? `<div class="chat-hello">${icons.chat}<b>omp-lb assistant</b><p>I can analyze everything this dashboard sees — quota &amp; accounts, cost per model, your full session history — and take you straight to it.</p></div>`
+    : chat.msgs.map(chatMsgHtml).join("")) + chatLiveHtml() +
+    (chat.err ? `<div class="chat-msg err"><span>${esc(chat.err)}</span><button class="btn sm" id="chatRetry">Retry</button></div>` : "");
+  const sug = document.getElementById("chatSug");
+  if (sug) { sug.classList.toggle("hidden", !empty); if (empty) sug.innerHTML = chatSuggestions().map((s) => `<button class="chip chat-sug">${esc(s)}</button>`).join(""); }
+  const sendBtn = document.getElementById("chatSendBtn");
+  if (sendBtn) { sendBtn.innerHTML = chat.busy ? icons.stop : icons.send; sendBtn.title = chat.busy ? "Stop" : "Send"; }
+  box.scrollTop = box.scrollHeight;
+}
+let chatRaf = 0;
+function chatRenderLive() {
+  if (chatRaf) return;
+  chatRaf = requestAnimationFrame(() => {
+    chatRaf = 0;
+    const el = document.getElementById("chatLive");
+    if (!el) return chatRender();
+    el.outerHTML = chatLiveHtml();
+    const box = document.getElementById("chatMsgs");
+    box.scrollTop = box.scrollHeight;
+  });
+}
+
+// Keep the picker short: per provider show at most 5 models — ones the user actually
+// uses (model_usage recency) and configured roles first, then the newest of each family
+// (version-vector sort; dated aliases and -1m/-fast/-mini/-nano/-lite variants dropped).
+const CHAT_MODELS_PER_PROVIDER = 5;
+const CHAT_MODEL_JUNK = /20\d{6}|(^|-)\d{4}(?=-|$)|-(1m|fast|fast-1m|mini|nano|lite)$/; // dated aliases + size/speed variants
+function chatCurate(p, wanted) {
+  const vec = (id) => (id.match(/\d+/g) || ["0"]).map((n) => (+n > 99 ? -1 : +n)); // big numbers are sizes, not versions
+  const newer = (a, b) => { const va = vec(a.id), vb = vec(b.id); for (let i = 0; i < Math.max(va.length, vb.length); i++) { const d = (vb[i] || 0) - (va[i] || 0); if (d) return d; } return 0; };
+  const fam = (id) => id.toLowerCase().replace(/[\d.]+/g, "").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  const out = [], seen = new Set(), fams = new Set();
+  const push = (m) => { if (m && !seen.has(m.id) && out.length < CHAT_MODELS_PER_PROVIDER) { seen.add(m.id); fams.add(fam(m.id)); out.push(m); } };
+  for (const key of wanted) { const m = p.models.find((x) => p.provider + "/" + x.id === key); if (m && !CHAT_MODEL_JUNK.test(m.id)) push(m); }
+  const rest = p.models.filter((m) => !seen.has(m.id) && !CHAT_MODEL_JUNK.test(m.id)).sort(newer);
+  for (const m of rest) if (!fams.has(fam(m.id))) push(m);
+  return out;
+}
+async function chatLoadModels() {
+  if (chat.catalog) return chat.catalog;
+  const [cat, o, usg] = await Promise.all([
+    api("/api/models"),
+    store.overview ? Promise.resolve(store.overview) : store.load(),
+    api("/api/usage").catch(() => ({ modelUsage: [] })),
+  ]);
+  const active = new Set((o.accounts?.list || []).filter((a) => !a.disabled).map((a) => a.provider));
+  const wanted = [
+    ...(usg.modelUsage || []).slice(0, 15).map((u) => u.modelKey),
+    ...Object.values(cat.roles || {}).map((r) => String(r).replace(/:[a-z]+$/, "")),
+  ];
+  let provs = cat.providers.filter((p) => active.has(p.provider) && p.models.length);
+  if (!provs.length) provs = cat.providers.filter((p) => p.models.length);
+  provs = provs.map((p) => ({ provider: p.provider, models: chatCurate(p, wanted) })).filter((p) => p.models.length);
+  chat.catalog = { provs, def: cat.roles?.default || null };
+  return chat.catalog;
+}
+function chatFillModels(sel, { provs, def }) {
+  sel.innerHTML = provs.map((p) => `<optgroup label="${esc(p.provider)}">${p.models.map((m) => `<option value="${esc(p.provider + "/" + m.id)}">${esc(m.name || m.id)}</option>`).join("")}</optgroup>`).join("");
+  const all = [...sel.options].map((o) => o.value);
+  // preference: user's last pick -> sonnet-5 -> configured default role (may carry a :thinking suffix) -> first option
+  const sonnet5 = all.find((v) => /\/claude-sonnet-5$/.test(v)) || all.find((v) => /claude-sonnet-5/.test(v));
+  const d = (def || "").replace(/:[a-z]+$/, "");
+  sel.value = chat.model && all.includes(chat.model) ? chat.model : sonnet5 || (all.includes(d) ? d : all[0] || "");
+  chat.model = sel.value;
+}
+
+async function chatSend(text) {
+  if (chat.busy) { chat.abort?.abort(); return; }
+  chat.err = null;
+  if (text != null) chat.msgs.push({ role: "user", content: text });
+  if (!chat.msgs.length || chat.msgs[chat.msgs.length - 1].role !== "user") return;
+  chat.busy = true;
+  chat.live = { content: "", tools: [], status: "" };
+  chat.abort = new AbortController();
+  chatSave(); chatRender();
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" }, signal: chat.abort.signal,
+      body: JSON.stringify({ model: chat.model, messages: chat.msgs.map(({ role, content }) => ({ role, content })) }),
+    });
+    if (!res.ok || !res.body) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "", final = null;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (!chunk.startsWith("data: ")) continue;
+        let ev; try { ev = JSON.parse(chunk.slice(6)); } catch { continue; }
+        if (ev.t === "delta") { chat.live.content += ev.text; chat.live.status = ""; }
+        else if (ev.t === "status") chat.live.status = ev.text || "";
+        else if (ev.t === "tool") { chat.live.tools.push({ path: ev.path, name: ev.name, intent: ev.intent, ok: null }); chat.live.status = ""; }
+        else if (ev.t === "tool_end") { const t = chat.live.tools.findLast((x) => x.ok === null); if (t) t.ok = ev.ok !== false; }
+        else if (ev.t === "done") final = ev;
+        else if (ev.t === "error") throw new Error(ev.message);
+        chatRenderLive();
+      }
+    }
+    if (!final) throw new Error("stream ended without a reply");
+    chat.msgs.push({ role: "assistant", content: final.reply, tools: chat.live.tools, usage: final.usage || null });
+  } catch (e) {
+    if (e.name === "AbortError") {
+      if (chat.live?.content) chat.msgs.push({ role: "assistant", content: chat.live.content + "\n\n*(stopped)*", tools: chat.live.tools });
+    } else chat.err = e.message;
+  }
+  chat.busy = false; chat.live = null; chat.abort = null;
+  chatSave(); chatRender();
+}
+
+function chatAction(kind, target) {
+  const VIEWS = new Set(["dashboard", "accounts", "sessions", "models", "usage", "system"]);
+  if (kind === "nav") {
+    const [view, param] = target.split("/", 2);
+    if (VIEWS.has(view)) navigate(view, param || undefined);
+  } else if (kind === "filter") {
+    const [view, qs] = target.split("?", 2);
+    const q = new URLSearchParams(qs || "").get("q") || "";
+    if (view === "sessions" && q) navigate("sessions", "q=" + q);
+  } else if (kind === "act") {
+    if (target === "backup") return actions.backup();
+    const m = /^(disable|enable|keep-only)\/(\d+)(?::(.+))?$/.exec(target);
+    if (m) actions.account(m[1], Number(m[2]), m[3]);
+  }
+}
+
+function initChat() {
+  const dock = document.createElement("div");
+  dock.id = "chatDock";
+  dock.innerHTML = `
+    <div class="chat-panel hidden" id="chatPanel">
+      <div class="chat-head">${icons.chat}<b>Assistant</b><span class="grow"></span>
+        <select class="input" id="chatModel" title="Model"></select>
+        <button class="icon-btn sm" id="chatMax" title="Expand">${icons.expand}</button>
+        <button class="icon-btn sm" id="chatClear" title="Clear conversation">${icons.trash}</button>
+        <button class="icon-btn sm" id="chatClose" title="Close">${icons.x}</button>
+      </div>
+      <div class="chat-msgs" id="chatMsgs"></div>
+      <div class="chat-sug hidden" id="chatSug"></div>
+      <div class="chat-foot">
+        <textarea class="input" id="chatInp" rows="1" placeholder="Ask about quota, cost, sessions, models…"></textarea>
+        <button class="btn primary chat-send" id="chatSendBtn" title="Send">${icons.send}</button>
+      </div>
+    </div>
+    <button class="chat-fab" id="chatFab" title="Assistant">${icons.chat}</button>`;
+  document.body.appendChild(dock);
+  const $ = (id) => document.getElementById(id);
+  const panel = $("chatPanel"), inp = $("chatInp"), sel = $("chatModel");
+  const submit = () => { const v = inp.value.trim(); if (!v && !chat.busy) return; inp.value = ""; inp.style.height = ""; chatSend(chat.busy ? undefined : v); };
+  $("chatFab").onclick = async () => {
+    chat.open = !chat.open;
+    panel.classList.toggle("hidden", !chat.open);
+    $("chatFab").classList.toggle("on", chat.open);
+    if (chat.open) {
+      chatRender(); inp.focus();
+      try { chatFillModels(sel, await chatLoadModels()); } catch (e) { chat.err = "models: " + e.message; chatRender(); }
+    }
+  };
+  $("chatClose").onclick = () => $("chatFab").click();
+  $("chatMax").onclick = () => { chat.max = !chat.max; panel.classList.toggle("max", chat.max); };
+  $("chatClear").onclick = () => { chat.abort?.abort(); chat.msgs = []; chat.err = null; chatSave(); chatRender(); };
+  sel.onchange = () => { chat.model = sel.value; chatSave(); };
+  $("chatSendBtn").onclick = submit;
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+  inp.addEventListener("input", () => { inp.style.height = ""; inp.style.height = Math.min(inp.scrollHeight, 110) + "px"; });
+  panel.addEventListener("click", (e) => {
+    const act = e.target.closest(".chat-act");
+    if (act) return chatAction(act.dataset.kind, act.dataset.target);
+    const sug = e.target.closest(".chat-sug");
+    if (sug && !chat.busy) return chatSend(sug.textContent);
+    const cp = e.target.closest(".chat-copy");
+    if (cp) { navigator.clipboard?.writeText(chat.msgs[+cp.dataset.i]?.content || "").then(() => toast("copied")); return; }
+    if (e.target.closest("#chatRetry")) { chat.err = null; chatSend(); }
+  });
+}
+
 /* ---------------- boot ---------------- */
 async function reload() { await store.load(); await refreshStatusbar(); await route(); }
 function boot() {
@@ -219,6 +472,7 @@ function boot() {
   document.getElementById("reloadBtn").onclick = reload;
   document.getElementById("tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-tab]"); if (b) navigate(b.dataset.tab); });
   addEventListener("hashchange", route);
+  initChat();
   store.load().then(refreshStatusbar).finally(() => { if (!location.hash) location.hash = "#dashboard"; else route(); });
   setInterval(() => store.load().then(refreshStatusbar).catch(() => {}), 30000);
 }

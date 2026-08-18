@@ -81,9 +81,15 @@ async function detail(id) {
   return head + stats + meta + subs + timeline;
 }
 
+// A "q=<term>" param (e.g. from the assistant's filter buttons) prefills the search instead of selecting a session.
+function splitParam(param) {
+  if (param && param.startsWith("q=")) { term = decodeURIComponent(param.slice(2)); return null; }
+  return param || null;
+}
+
 export async function render(param) {
-  const sel = param || null;
-  const [list, det] = await Promise.all([leftList(sel), detail(param)]);
+  const sel = splitParam(param);
+  const [list, det] = await Promise.all([leftList(sel), detail(sel)]);
   return `${ui.page("Sessions", "Full omp transcripts — cost, models, tools, and every message.")}
     <div class="split">
       <div>
@@ -95,7 +101,7 @@ export async function render(param) {
 }
 
 export function mount(root, param) {
-  const sel = param || null;
+  const sel = splitParam(param);
   let timer;
   root.querySelector("#sesSearch")?.addEventListener("input", (e) => {
     term = e.target.value; clearTimeout(timer);

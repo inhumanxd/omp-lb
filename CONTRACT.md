@@ -39,6 +39,8 @@ Utility: `.mono`, `.tnum`, `.trunc`, `.clamp2`, `.pii` (blurred when privacy on)
 - `/api/cache` → {entries:[{key,size,expiresAt(ms|null),expired,kind:'usage'|'other'}]}
 - `/api/config` → {configYml(string|null),modelsYml(string|null),settings:[{key,value,updatedAt(sec)}],schema:{agent,auth},paths:{agentDb,historyDb,modelsDb,configYml,modelsYml,dataDir}}
 - `/api/backups` → {backups:[{name,size,mtime(ms)}],backupDir}
+- `/api/chat` (POST {model,messages:[{role:'user'|'assistant',content}]}) → SSE stream of `data: {t}` events: `delta{text}`, `status{text}`, `tool{name,path,intent}`, `tool_end{ok}`, then `done{reply,usage,ms}` or `error{message}`. Spawns the omp CLI with chat-ext.mjs (read-only `lb` tool locked to the GET endpoints above). Used only by the chat widget in app.js, not by view modules.
+- Sessions view param: `#sessions/<sessionId>` selects a session; `#sessions/q=<term>` prefills the prompt search instead.
 
 ## Rules
 - Match the existing look. Study public/views/accounts.js and public/views/dashboard.js as the canonical pattern.

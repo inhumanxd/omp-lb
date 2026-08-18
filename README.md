@@ -8,6 +8,11 @@ accounts, quota, sessions, models, and usage from a browser. Zero dependencies, 
 - **Models** — model catalog per provider + your configured roles.
 - **Usage** — prompt-activity chart, per-account quota windows, model recency.
 - **System** — theme/accent picker, cache inspector, backups, config viewer.
+- **Assistant** — floating chatbot (bottom-right) that analyzes everything above via your own omp
+  models: pick any model from your providers, ask about quota, cost, sessions, or history, and click
+  the buttons it proposes to jump to (or act on) what it found. It shells out to the `omp` CLI per
+  message with a single read-only tool locked to this dashboard's GET API — it cannot touch files or
+  change anything by itself; account actions run only when you click them.
 
 Quota is read from omp's own cached usage reports — omp-lb does **not** proxy your requests.
 
@@ -79,6 +84,7 @@ Get-NetTCPConnection -LocalPort 8787 | ForEach-Object { Stop-Process -Id $_.Owni
 | `OMP_DB` | Path to `agent.db` (default `~/.omp/agent/agent.db`); the sibling `history.db`, `models.db`, `config.yml`, `models.yml` are picked up from the same folder |
 | `OMP_LB_PORT` | Default port (overridden by `--port`) |
 | `OMP_LB_BACKUP_DIR` | Where snapshots are written (default: an `omp-lb-backups/` folder beside `agent.db`) |
+| `OMP_LB_OMP_BIN` | Path to the `omp` binary the Assistant shells out to (default: `omp` on PATH) |
 
 Examples:
 
