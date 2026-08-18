@@ -9,10 +9,11 @@ accounts, quota, sessions, models, and usage from a browser. Zero dependencies, 
 - **Usage** — prompt-activity chart, per-account quota windows, model recency.
 - **System** — theme/accent picker, cache inspector, backups, config viewer.
 - **Assistant** — chatbot over everything above, as a floating widget (bottom-right) and a full **Chat**
-  tab: pick any model from your providers, ask about quota, cost, sessions, or history, and click the
-  buttons it proposes to jump to (or act on) what it found. It shells out to the `omp` CLI per message
-  with a single read-only tool locked to this dashboard's GET API — it cannot touch files or change
-  anything by itself; account actions run only when you click them.
+  tab with a persisted session list: pick any model from your providers, ask about quota, cost, sessions,
+  or history, and click the buttons it proposes to jump to (or act on) what it found. Conversations live
+  in localStorage. It shells out to the `omp` CLI per message with a single read-only tool locked to this
+  dashboard's GET API — it cannot touch files or change anything by itself; account actions run only when
+  you click them.
 
 Quota is read from omp's own cached usage reports — omp-lb does **not** proxy your requests.
 

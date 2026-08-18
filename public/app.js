@@ -53,6 +53,7 @@ export const icons = {
   stop: I('<rect x="6" y="6" width="12" height="12" rx="2"/>'),
   x: I('<path d="M18 6 6 18M6 6l12 12"/>'),
   expand: I('<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>'),
+  plus: I('<path d="M12 5v14M5 12h14"/>'),
 };
 
 /* ---------------- UI builders (html strings) ---------------- */
@@ -194,6 +195,7 @@ function parseHash() {
 
 async function route() {
   current = parseHash();
+  document.body.classList.toggle("chat-full", current.id === "chat");
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === current.id));
   const crumb = document.getElementById("crumb");
   if (crumb) crumb.textContent = NAV.find((n) => n.id === current.id)?.label || current.id;
@@ -303,10 +305,104 @@ function palToggle(open) {
 /* ---------------- chat widget (assistant over everything omp-lb sees) ---------------- */
 // Streams from POST /api/chat (SSE). The model is locked to the read-only `lb` tool
 // server-side; buttons it proposes ([[nav|filter|act]]) run only on user click.
-const CHAT_KEY = "omp-lb-chat";
-const chat = { msgs: [], model: null, open: false, max: false, busy: false, err: null, live: null, catalog: null, abort: null, ui: null };
-try { const s = JSON.parse(sessionStorage.getItem(CHAT_KEY) || "{}"); chat.msgs = s.msgs || []; chat.model = s.model || null; } catch {}
-const chatSave = () => { try { sessionStorage.setItem(CHAT_KEY, JSON.stringify({ msgs: chat.msgs.slice(-40), model: chat.model })); } catch {} };
+const CHAT_KEY = "omp-lb-chats";
+const CHAT_LEGACY = "omp-lb-chat";
+const chat = { sessions: [], active: null, model: null, open: false, max: false, busy: false, err: null, live: null, catalog: null, abort: null, ui: null, rail: null };
+const chatId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+const chatTitle = (msgs) => {
+  const t = (msgs.find((m) => m.role === "user")?.content || "").replace(/\s+/g, " ").trim();
+  return t ? t.slice(0, 56) : "New chat";
+};
+function chatBlank() { return { id: chatId(), title: "New chat", updated: Date.now(), msgs: [] }; }
+function chatSess() {
+  let s = chat.sessions.find((x) => x.id === chat.active);
+  if (!s) { s = chatBlank(); chat.sessions.unshift(s); chat.active = s.id; }
+  return s;
+}
+function chatLoad() {
+  let data = null;
+  try { data = JSON.parse(localStorage.getItem(CHAT_KEY) || "null"); } catch {}
+  if (!data?.sessions?.length) {
+    try {
+      const old = JSON.parse(sessionStorage.getItem(CHAT_LEGACY) || "{}");
+      if (old.msgs?.length || old.model) {
+        const s = { id: chatId(), title: chatTitle(old.msgs || []), updated: Date.now(), msgs: old.msgs || [] };
+        data = { model: old.model || null, active: s.id, sessions: [s] };
+      }
+    } catch {}
+  }
+  if (data?.sessions?.length) {
+    chat.sessions = data.sessions;
+    chat.active = data.sessions.some((s) => s.id === data.active) ? data.active : data.sessions[0].id;
+    chat.model = data.model || null;
+  } else {
+    const s = chatBlank();
+    chat.sessions = [s];
+    chat.active = s.id;
+  }
+}
+function chatSave() {
+  const s = chatSess();
+  s.title = chatTitle(s.msgs);
+  s.updated = Date.now();
+  try {
+    localStorage.setItem(CHAT_KEY, JSON.stringify({
+      active: chat.active, model: chat.model,
+      sessions: chat.sessions.slice(0, 40).map((x) => ({ ...x, msgs: x.msgs.slice(-60) })),
+    }));
+  } catch {}
+  chatRenderRail();
+}
+function chatSetHash(id) {
+  if (current.id !== "chat") return;
+  const h = "#chat/" + encodeURIComponent(id);
+  if (location.hash !== h) history.replaceState(null, "", h);
+}
+function chatNew() {
+  if (chat.busy) chat.abort?.abort();
+  const cur = chatSess();
+  if (!cur.msgs.length && !chat.live) { chat.ui?.inp?.focus(); return; }
+  const s = chatBlank();
+  chat.sessions.unshift(s);
+  chat.active = s.id;
+  chat.err = null;
+  chat.live = null;
+  chatSave(); chatRender();
+  chatSetHash(s.id);
+  chat.ui?.inp?.focus();
+}
+function chatSwitch(id) {
+  if (!id || id === chat.active) return;
+  if (!chat.sessions.some((s) => s.id === id)) return;
+  if (chat.busy) chat.abort?.abort();
+  chat.active = id;
+  chat.err = null;
+  chat.live = null;
+  chatSave(); chatRender();
+  chatSetHash(id);
+}
+function chatDelete(id) {
+  const i = chat.sessions.findIndex((s) => s.id === id);
+  if (i < 0) return;
+  if (chat.active === id && chat.busy) chat.abort?.abort();
+  chat.sessions.splice(i, 1);
+  if (!chat.sessions.length) chat.sessions.push(chatBlank());
+  if (chat.active === id) {
+    chat.active = chat.sessions[0].id;
+    chat.err = null;
+    chat.live = null;
+  }
+  chatSave(); chatRender();
+  chatSetHash(chat.active);
+}
+function chatRenderRail() {
+  const el = chat.rail;
+  if (!el?.isConnected) return;
+  const list = [...chat.sessions].sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  el.innerHTML = `<div class="chat-rail-h"><b>Chats</b><span class="grow"></span><button class="icon-btn sm" data-chat="new" title="New chat">${icons.plus}</button></div>
+    <div class="chat-rail-list">${list.map((s) => `<button class="chat-sess${s.id === chat.active ? " on" : ""}" data-sid="${esc(s.id)}"><span class="t">${esc(s.title || "New chat")}</span><span class="m">${fmt.rel(s.updated)}</span><span class="icon-btn sm del" data-del="${esc(s.id)}" title="Delete">${icons.x}</span></button>`).join("")}</div>`;
+}
+chatLoad();
 
 const CHAT_SUGGEST = {
   dashboard: ["Give me a health summary of my omp setup", "How much did I spend this week?", "What did I work on recently?"],
@@ -318,28 +414,73 @@ const CHAT_SUGGEST = {
 };
 const chatSuggestions = () => CHAT_SUGGEST[(location.hash.slice(1).split("/")[0]) || "dashboard"] || CHAT_SUGGEST.dashboard;
 
-/* minimal markdown + [[kind:target|label]] action buttons */
-function chatActBtn(kind, target, label) {
-  return `<button class="btn sm ghost chat-act" data-kind="${esc(kind)}" data-target="${esc(target)}">${esc(label)}</button>`;
+/* markdown-lite renderer: GFM tables, headings, ul/ol lists, blockquotes, hr,
+   fenced code (+language label), inline bold/italic/strike/code/links, and
+   [[kind:target|label]] action buttons rendered in place. */
+function chatInline(s) {
+  return esc(s)
+    .replace(/\[\[(nav|filter|act):([^|\]]+)\|([^\]]+)\]\]/g, '<button class="btn sm ghost chat-act" data-kind="$1" data-target="$2">$3</button>')
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1<i>$2</i>")
+    .replace(/~~([^~]+)~~/g, "<s>$1</s>")
+    .replace(/\[([^\]]+)\]\((https?:[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
+function chatMdBlocks(text) {
+  const lines = text.split("\n");
+  const isRow = (l) => l.trim().startsWith("|");
+  const isDiv = (l) => isRow(l) && /^[|\s:-]+$/.test(l.trim()) && l.includes("-");
+  const cells = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  const UL = /^[-*•]\s+/, OL = /^\d+[.)]\s+/, HR = /^(-{3,}|\*{3,}|_{3,})$/;
+  let out = "", i = 0;
+  while (i < lines.length) {
+    const t = lines[i].trim();
+    if (!t) { i++; continue; }
+    if (isRow(t) && i + 1 < lines.length && isDiv(lines[i + 1])) {
+      const aligns = cells(lines[i + 1]).map((c) => (/^:-+:$/.test(c) ? "center" : /^-+:$/.test(c) ? "right" : ""));
+      const td = (tag) => (c, k) => `<${tag}${aligns[k] ? ` style="text-align:${aligns[k]}"` : ""}>${chatInline(c)}</${tag}>`;
+      const head = cells(t).map(td("th")).join("");
+      i += 2;
+      let body = "";
+      while (i < lines.length && isRow(lines[i])) { body += `<tr>${cells(lines[i]).map(td("td")).join("")}</tr>`; i++; }
+      out += `<div class="md-tbl"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+      continue;
+    }
+    const hd = /^(#{1,4})\s+(.*)$/.exec(t);
+    if (hd) { out += `<div class="h h${hd[1].length}">${chatInline(hd[2])}</div>`; i++; continue; }
+    if (HR.test(t)) { out += "<hr>"; i++; continue; }
+    if (t.startsWith(">")) {
+      const q = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) { q.push(lines[i].trim().replace(/^>\s?/, "")); i++; }
+      out += `<blockquote>${q.map(chatInline).join("<br>")}</blockquote>`;
+      continue;
+    }
+    if (UL.test(t) || OL.test(t)) {
+      const re = UL.test(t) ? UL : OL, tag = UL.test(t) ? "ul" : "ol";
+      let items = "";
+      while (i < lines.length && re.test(lines[i].trim())) { items += `<li>${chatInline(lines[i].trim().replace(re, ""))}</li>`; i++; }
+      out += `<${tag}>${items}</${tag}>`;
+      continue;
+    }
+    const para = [];
+    while (i < lines.length) {
+      const lt = lines[i].trim();
+      if (!lt || isRow(lt) || /^#{1,4}\s/.test(lt) || UL.test(lt) || OL.test(lt) || lt.startsWith(">") || HR.test(lt)) break;
+      para.push(lt); i++;
+    }
+    out += `<p>${para.map(chatInline).join("<br>")}</p>`;
+  }
+  return out;
 }
 function chatMd(src) {
   const blocks = String(src ?? "").split("```");
   let html = "";
   for (let i = 0; i < blocks.length; i++) {
-    if (i % 2) { html += `<pre class="code">${esc(blocks[i].replace(/^[\w-]*\n/, ""))}</pre>`; continue; }
-    let out = "", inList = false;
-    for (const raw of blocks[i].split("\n")) {
-      const btns = [];
-      const stripped = raw.replace(/\[\[(nav|filter|act):([^|\]]+)\|([^\]]+)\]\]/g, (_, k, t, l) => { btns.push(chatActBtn(k, t.trim(), l.trim())); return ""; });
-      let h = esc(stripped).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
-      const li = /^\s*[-•*]\s+(.*)$/.exec(h), hd = /^#{1,3}\s+(.*)$/.exec(h);
-      if (li) { if (!inList) { out += "<ul>"; inList = true; } out += `<li>${li[1]}${btns.join("")}</li>`; continue; }
-      if (inList) { out += "</ul>"; inList = false; }
-      if (hd) out += `<div class="h">${hd[1]}</div>`;
-      else if (h.trim() || btns.length) out += `<p>${h.trim()}${btns.length ? `<span class="chat-btns">${btns.join("")}</span>` : ""}</p>`;
-    }
-    if (inList) out += "</ul>";
-    html += out;
+    if (i % 2) {
+      const m = /^([\w+-]*)\n?/.exec(blocks[i]);
+      const code = blocks[i].slice(m[0].length).replace(/\n$/, "");
+      html += `<div class="md-code">${m[1] ? `<span class="lang">${esc(m[1])}</span>` : ""}<pre class="code">${esc(code)}</pre></div>`;
+    } else html += chatMdBlocks(blocks[i]);
   }
   return html;
 }
@@ -369,15 +510,17 @@ function chatLiveHtml() {
 function chatRender() {
   const u = chat.ui;
   if (!u?.msgs?.isConnected) return;
-  const empty = !chat.msgs.length && !chat.live;
+  const msgs = chatSess().msgs;
+  const empty = !msgs.length && !chat.live;
   u.root.classList.toggle("zero", empty);
   u.msgs.innerHTML = (empty
     ? `<div class="chat-hello">${icons.chat}<b>omp-lb assistant</b><p>I can analyze everything this dashboard sees — quota &amp; accounts, cost per model, your full session history — and take you straight to it.</p></div>`
-    : chat.msgs.map(chatMsgHtml).join("")) + chatLiveHtml() +
+    : msgs.map(chatMsgHtml).join("")) + chatLiveHtml() +
     (chat.err ? `<div class="chat-msg err"><span>${esc(chat.err)}</span><button class="btn sm" id="chatRetry">Retry</button></div>` : "");
   if (u.sug) { u.sug.classList.toggle("hidden", !empty); if (empty) u.sug.innerHTML = chatSuggestions().map((s) => `<button class="chip">${esc(s)}</button>`).join(""); }
   if (u.send) { u.send.innerHTML = chat.busy ? icons.stop : icons.send; u.send.title = chat.busy ? "Stop" : "Send"; }
   u.msgs.scrollTop = u.msgs.scrollHeight;
+  chatRenderRail();
 }
 let chatRaf = 0;
 function chatRenderLive() {
@@ -437,9 +580,10 @@ function chatFillModels(sel, { provs, def }) {
 
 async function chatSend(text) {
   if (chat.busy) { chat.abort?.abort(); return; }
+  const sess = chatSess();
   chat.err = null;
-  if (text != null) chat.msgs.push({ role: "user", content: text });
-  if (!chat.msgs.length || chat.msgs[chat.msgs.length - 1].role !== "user") return;
+  if (text != null) sess.msgs.push({ role: "user", content: text });
+  if (!sess.msgs.length || sess.msgs[sess.msgs.length - 1].role !== "user") return;
   chat.busy = true;
   chat.live = { content: "", tools: [], status: "" };
   chat.abort = new AbortController();
@@ -447,7 +591,7 @@ async function chatSend(text) {
   try {
     const res = await fetch("/api/chat", {
       method: "POST", headers: { "content-type": "application/json" }, signal: chat.abort.signal,
-      body: JSON.stringify({ model: chat.model, messages: chat.msgs.map(({ role, content }) => ({ role, content })) }),
+      body: JSON.stringify({ model: chat.model, messages: sess.msgs.map(({ role, content }) => ({ role, content })) }),
     });
     if (!res.ok || !res.body) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -471,10 +615,10 @@ async function chatSend(text) {
       }
     }
     if (!final) throw new Error("stream ended without a reply");
-    chat.msgs.push({ role: "assistant", content: final.reply, tools: chat.live.tools, usage: final.usage || null });
+    sess.msgs.push({ role: "assistant", content: final.reply, tools: chat.live.tools, usage: final.usage || null });
   } catch (e) {
     if (e.name === "AbortError") {
-      if (chat.live?.content) chat.msgs.push({ role: "assistant", content: chat.live.content + "\n\n*(stopped)*", tools: chat.live.tools });
+      if (chat.live?.content) sess.msgs.push({ role: "assistant", content: chat.live.content + "\n\n*(stopped)*", tools: chat.live.tools });
     } else chat.err = e.message;
   }
   chat.busy = false; chat.live = null; chat.abort = null;
@@ -482,6 +626,7 @@ async function chatSend(text) {
 }
 
 function chatAction(kind, target) {
+  target = String(target || "").trim();
   const VIEWS = new Set(["dashboard", "accounts", "sessions", "models", "usage", "system", "chat"]);
   if (kind === "nav") {
     const [view, param] = target.split("/", 2);
@@ -500,8 +645,8 @@ function chatAction(kind, target) {
 /* Shared chat surface: same markup, events, and state for widget and Chat view. */
 function chatSurface(mode) {
   const extras = (mode === "widget"
-    ? `<button class="icon-btn sm" data-chat="max" title="Expand">${icons.expand}</button><button class="icon-btn sm" data-chat="clear" title="Clear conversation">${icons.trash}</button><button class="icon-btn sm" data-chat="close" title="Close">${icons.x}</button>`
-    : `<button class="icon-btn sm" data-chat="clear" title="Clear conversation">${icons.trash}</button>`);
+    ? `<button class="icon-btn sm" data-chat="max" title="Expand">${icons.expand}</button><button class="icon-btn sm" data-chat="new" title="New chat">${icons.plus}</button><button class="icon-btn sm" data-chat="close" title="Close">${icons.x}</button>`
+    : `<button class="icon-btn sm" data-chat="new" title="New chat">${icons.plus}</button>`);
   return `<div class="chat-head">${icons.chat}<b>Assistant</b><span class="grow"></span><select class="input" data-chat="model" title="Model"></select>${extras}</div>
     <div class="chat-msgs" data-chat="msgs"></div>
     <div class="chat-sug hidden" data-chat="sug"></div>
@@ -523,11 +668,15 @@ function chatSubmit() {
 }
 function chatWire(root) {
   root.addEventListener("click", (e) => {
+    const del = e.target.closest("[data-del]");
+    if (del) { e.preventDefault(); e.stopPropagation(); return chatDelete(del.dataset.del); }
+    const sid = e.target.closest("[data-sid]");
+    if (sid) return chatSwitch(sid.dataset.sid);
     const btn = e.target.closest("[data-chat]");
     if (btn) {
       const k = btn.dataset.chat;
       if (k === "send") return chatSubmit();
-      if (k === "clear") { chat.abort?.abort(); chat.msgs = []; chat.err = null; chatSave(); chatRender(); return; }
+      if (k === "new") return chatNew();
       if (k === "max") { chat.max = !chat.max; root.classList.toggle("max", chat.max); return; }
       if (k === "close") return chatWidgetToggle(false);
     }
@@ -536,7 +685,7 @@ function chatWire(root) {
     const sug = e.target.closest(".chat-sug .chip");
     if (sug && !chat.busy) return chatSend(sug.textContent);
     const cp = e.target.closest(".chat-copy");
-    if (cp) { navigator.clipboard?.writeText(chat.msgs[+cp.dataset.i]?.content || "").then(() => toast("copied")); return; }
+    if (cp) { navigator.clipboard?.writeText(chatSess().msgs[+cp.dataset.i]?.content || "").then(() => toast("copied")); return; }
     if (e.target.closest("#chatRetry")) { chat.err = null; chatSend(); }
   });
   root.addEventListener("keydown", (e) => { if (e.target.dataset?.chat === "inp" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); chatSubmit(); } });
@@ -560,10 +709,15 @@ function initChat() {
   chatDock.querySelector(".chat-fab").onclick = () => chatWidgetToggle();
 }
 // Full-page surface for views/chat.js — shares state, history, and stream with the widget.
-export function mountChat(root) {
-  root.innerHTML = chatSurface("page");
-  chatWire(root);
-  chatAttach(root);
+export function mountChat(root, param) {
+  const page = root.querySelector("#chatPage") || root;
+  const rail = root.querySelector("#chatRail");
+  if (rail) { chat.rail = rail; chatWire(rail); }
+  page.innerHTML = chatSurface("page");
+  chatWire(page);
+  if (param && chat.sessions.some((s) => s.id === param)) chat.active = param;
+  chatAttach(page);
+  chatSetHash(chat.active);
   chat.ui.inp.focus();
 }
 
