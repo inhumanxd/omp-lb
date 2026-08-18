@@ -238,7 +238,7 @@ const pal = { open: false, q: "", sel: 0, results: [], searchHits: [], timer: 0 
 function palCommands() {
   return [
     ...NAV.map((n) => ({ kind: "View", label: n.label, icon: icons[n.id], run: () => navigate(n.id) })),
-    { kind: "Action", label: "Ask the assistant", icon: icons.chat, run: () => document.getElementById("chatFab")?.click() },
+    { kind: "Action", label: "Ask the assistant", icon: icons.chat, run: () => { if (current.id === "chat") chat.ui?.inp?.focus(); else chatWidgetToggle(true); } },
     { kind: "Action", label: "Back up agent.db now", icon: icons.database, run: () => actions.backup() },
     { kind: "Action", label: "Toggle privacy blur", icon: icons.eye, run: () => toggleBlur() },
     { kind: "Action", label: "Theme: light", icon: icons.sun, run: () => setTheme("light") },
@@ -724,7 +724,7 @@ function chatWidgetToggle(open) {
 function initChat() {
   chatDock = document.createElement("div");
   chatDock.id = "chatDock";
-  chatDock.innerHTML = `<div class="chat-panel hidden" id="chatPanel">${chatSurface("widget")}</div><button class="chat-fab" title="Assistant (also: Chat tab)">${icons.chat}</button>`;
+  chatDock.innerHTML = `<div class="chat-panel hidden" id="chatPanel">${chatSurface("widget")}</div><button class="chat-fab" id="chatFab" title="Assistant (also: Chat tab)">${icons.chat}</button>`;
   document.body.appendChild(chatDock);
   chatPanel = chatDock.querySelector("#chatPanel");
   chatWire(chatPanel);
