@@ -172,12 +172,12 @@ export function setAccent(id) { localStorage.setItem(ACCENT_KEY, id); applyAccen
 
 /* ---------------- router ---------------- */
 const NAV = [
-  { id: "dashboard", label: "Dashboard" },
-  { id: "accounts", label: "Accounts" },
-  { id: "sessions", label: "Sessions" },
-  { id: "models", label: "Models" },
-  { id: "usage", label: "Usage" },
-  { id: "system", label: "System" },
+  { id: "dashboard", label: "Dashboard", group: "Overview" },
+  { id: "usage", label: "Usage", group: "Overview" },
+  { id: "accounts", label: "Accounts", group: "Workspace" },
+  { id: "sessions", label: "Sessions", group: "Workspace" },
+  { id: "models", label: "Models", group: "Workspace" },
+  { id: "system", label: "System", group: "System" },
 ];
 const modules = {};
 let current = { id: "dashboard", param: null };
@@ -193,6 +193,8 @@ function parseHash() {
 async function route() {
   current = parseHash();
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === current.id));
+  const crumb = document.getElementById("crumb");
+  if (crumb) crumb.textContent = NAV.find((n) => n.id === current.id)?.label || current.id;
   const app = document.getElementById("app");
   try {
     if (!modules[current.id]) modules[current.id] = await import(`./views/${current.id}.js`);
@@ -205,11 +207,93 @@ async function route() {
 export function rerender() { return route(); }
 
 function buildNav() {
-  document.getElementById("tabs").innerHTML = NAV.map((n) => `<button data-tab="${n.id}">${icons[n.id] || ""}${n.label}</button>`).join("");
+  const groups = [...new Set(NAV.map((n) => n.group))];
+  document.getElementById("tabs").innerHTML = groups.map((g) =>
+    `<div class="nav-lbl">${g}</div>` + NAV.filter((n) => n.group === g).map((n) => `<button data-tab="${n.id}">${icons[n.id] || ""}<span>${n.label}</span></button>`).join("")
+  ).join("");
 }
 
 async function refreshStatusbar() {
   try { const o = store.overview || (await store.load()); document.getElementById("sbVer").textContent = "v" + o.version; document.getElementById("sbSync").textContent = new Date(o.generatedAt).toLocaleTimeString(); document.getElementById("sbDb").textContent = o.paths.agentDb.replace(/^.*\//, ""); const running = o.ompPids.length; document.getElementById("sbLive").className = "live" + (running ? " amber" : " idle"); document.getElementById("sbOmp").innerHTML = `${icons.power}<b>omp:</b> ${running ? "running (" + running + ")" : "idle"}`; } catch {}
+}
+
+/* ---------------- command palette (⌘K) ---------------- */
+const pal = { open: false, q: "", sel: 0, results: [], searchHits: [], timer: 0 };
+function palCommands() {
+  return [
+    ...NAV.map((n) => ({ kind: "View", label: n.label, icon: icons[n.id], run: () => navigate(n.id) })),
+    { kind: "Action", label: "Ask the assistant", icon: icons.chat, run: () => document.getElementById("chatFab")?.click() },
+    { kind: "Action", label: "Back up agent.db now", icon: icons.database, run: () => actions.backup() },
+    { kind: "Action", label: "Toggle privacy blur", icon: icons.eye, run: () => toggleBlur() },
+    { kind: "Action", label: "Theme: light", icon: icons.sun, run: () => setTheme("light") },
+    { kind: "Action", label: "Theme: dark", icon: icons.moon, run: () => setTheme("dark") },
+    { kind: "Action", label: "Theme: system", icon: icons.monitor, run: () => setTheme("system") },
+    { kind: "Action", label: "Clear usage cache", icon: icons.trash, run: () => actions.cache("clear", { scope: "usage" }) },
+    { kind: "Action", label: "Refresh data", icon: icons.refresh, run: () => reload() },
+  ];
+}
+function palFilter() {
+  const q = pal.q.trim().toLowerCase();
+  const cmds = palCommands().filter((c) => !q || c.label.toLowerCase().includes(q) || c.kind.toLowerCase().includes(q));
+  pal.results = [...cmds, ...pal.searchHits];
+  pal.sel = Math.min(pal.sel, Math.max(0, pal.results.length - 1));
+}
+function palSearch() {
+  const q = pal.q.trim();
+  clearTimeout(pal.timer);
+  if (q.length < 3) { pal.searchHits = []; pal.searching = false; palFilter(); palRender(); return; }
+  pal.searching = true;
+  pal.timer = setTimeout(async () => {
+    const seq = (pal.seq = (pal.seq || 0) + 1);
+    let hits = [];
+    try {
+      const r = await api("/api/search?q=" + encodeURIComponent(q));
+      hits = r.results.slice(0, 6).map((h) => ({
+        kind: "Prompt", label: h.prompt.slice(0, 90), meta: (h.cwd || "") + (h.createdAt ? " · " + fmt.relSec(h.createdAt) : ""),
+        icon: icons.sessions, run: () => navigate("sessions", h.sessionId),
+      }));
+    } catch {}
+    if (seq !== pal.seq || !pal.open) return; // stale response or palette closed
+    pal.searchHits = hits; pal.searching = false;
+    palFilter(); palRender();
+  }, 180);
+}
+function palRender() {
+  const list = document.getElementById("palList");
+  if (!list) return;
+  let lastKind = "";
+  list.innerHTML = pal.results.map((r, i) => {
+    const head = r.kind !== lastKind ? `<div class="pal-group">${esc(r.kind === "View" ? "Go to" : r.kind === "Prompt" ? "Prompt history" : "Actions")}</div>` : "";
+    lastKind = r.kind;
+    return head + `<button class="pal-item ${i === pal.sel ? "sel" : ""}" data-i="${i}">${r.icon || ""}<span class="pl">${esc(r.label)}</span>${r.meta ? `<span class="pm">${esc(r.meta)}</span>` : ""}${i === pal.sel ? "<kbd>↵</kbd>" : ""}</button>`;
+  }).join("") + (pal.searching ? `<div class="pal-empty">Searching prompt history…</div>` : "") || `<div class="pal-empty">No matches</div>`;
+  list.querySelector(".pal-item.sel")?.scrollIntoView({ block: "nearest" });
+}
+function palToggle(open) {
+  pal.open = open ?? !pal.open;
+  let el = document.getElementById("cmdk");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "cmdk";
+    el.innerHTML = `<div class="pal"><div class="pal-top">${icons.search}<input id="palInp" placeholder="Search views, actions, prompt history…" autocomplete="off"><kbd>esc</kbd></div><div class="pal-list" id="palList"></div></div>`;
+    document.body.appendChild(el);
+    el.addEventListener("mousedown", (e) => { if (e.target === el) palToggle(false); });
+    el.addEventListener("click", (e) => { const it = e.target.closest(".pal-item"); if (it) { const r = pal.results[+it.dataset.i]; palToggle(false); r?.run(); } });
+    const inp = el.querySelector("#palInp");
+    inp.addEventListener("input", () => { pal.q = inp.value; pal.sel = 0; palFilter(); palRender(); palSearch(); });
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") { e.preventDefault(); pal.sel = Math.min(pal.sel + 1, pal.results.length - 1); palRender(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); pal.sel = Math.max(pal.sel - 1, 0); palRender(); }
+      else if (e.key === "Enter") { e.preventDefault(); const r = pal.results[pal.sel]; palToggle(false); r?.run(); }
+    });
+  }
+  el.classList.toggle("hidden", !pal.open);
+  if (pal.open) {
+    pal.q = ""; pal.sel = 0; pal.searchHits = [];
+    const inp = el.querySelector("#palInp");
+    inp.value = ""; palFilter(); palRender();
+    requestAnimationFrame(() => inp.focus());
+  }
 }
 
 /* ---------------- chat widget (assistant over everything omp-lb sees) ---------------- */
@@ -472,6 +556,11 @@ function boot() {
   document.getElementById("reloadBtn").onclick = reload;
   document.getElementById("tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-tab]"); if (b) navigate(b.dataset.tab); });
   addEventListener("hashchange", route);
+  document.getElementById("cmdkBtn").onclick = () => palToggle(true);
+  addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); palToggle(); }
+    else if (e.key === "Escape" && pal.open) palToggle(false);
+  });
   initChat();
   store.load().then(refreshStatusbar).finally(() => { if (!location.hash) location.hash = "#dashboard"; else route(); });
   setInterval(() => store.load().then(refreshStatusbar).catch(() => {}), 30000);
