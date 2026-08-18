@@ -174,6 +174,7 @@ export function setAccent(id) { localStorage.setItem(ACCENT_KEY, id); applyAccen
 /* ---------------- router ---------------- */
 const NAV = [
   { id: "dashboard", label: "Dashboard", group: "Overview" },
+  { id: "chat", label: "Chat", group: "Assistant" },
   { id: "usage", label: "Usage", group: "Overview" },
   { id: "accounts", label: "Accounts", group: "Workspace" },
   { id: "sessions", label: "Sessions", group: "Workspace" },
@@ -196,6 +197,8 @@ async function route() {
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === current.id));
   const crumb = document.getElementById("crumb");
   if (crumb) crumb.textContent = NAV.find((n) => n.id === current.id)?.label || current.id;
+  // Chat view is the full-screen surface: hide the floating widget there; re-attach it when leaving.
+  if (chatDock) { chatDock.classList.toggle("hidden", current.id === "chat"); if (current.id !== "chat" && chat.open) chatAttach(chatPanel); }
   const app = document.getElementById("app");
   try {
     if (!modules[current.id]) modules[current.id] = await import(`./views/${current.id}.js`);
@@ -301,7 +304,7 @@ function palToggle(open) {
 // Streams from POST /api/chat (SSE). The model is locked to the read-only `lb` tool
 // server-side; buttons it proposes ([[nav|filter|act]]) run only on user click.
 const CHAT_KEY = "omp-lb-chat";
-const chat = { msgs: [], model: null, open: false, max: false, busy: false, err: null, live: null, catalog: null, abort: null };
+const chat = { msgs: [], model: null, open: false, max: false, busy: false, err: null, live: null, catalog: null, abort: null, ui: null };
 try { const s = JSON.parse(sessionStorage.getItem(CHAT_KEY) || "{}"); chat.msgs = s.msgs || []; chat.model = s.model || null; } catch {}
 const chatSave = () => { try { sessionStorage.setItem(CHAT_KEY, JSON.stringify({ msgs: chat.msgs.slice(-40), model: chat.model })); } catch {} };
 
@@ -362,30 +365,29 @@ function chatLiveHtml() {
   return `<div class="chat-msg bot streaming" id="chatLive"><div class="mh">${icons.chat}<span>Assistant</span><span class="grow"></span></div>${chatTools(l.tools, true)}${body}${status || !l.content ? `<div class="chat-typing"><span class="dot"></span><span class="dot"></span><span class="dot"></span>${status ? `<i>${esc(status)}…</i>` : ""}</div>` : ""}</div>`;
 }
 
+// chat.ui points at the active surface (widget panel or the Chat view page).
 function chatRender() {
-  const box = document.getElementById("chatMsgs");
-  if (!box) return;
+  const u = chat.ui;
+  if (!u?.msgs?.isConnected) return;
   const empty = !chat.msgs.length && !chat.live;
-  box.innerHTML = (empty
+  u.root.classList.toggle("zero", empty);
+  u.msgs.innerHTML = (empty
     ? `<div class="chat-hello">${icons.chat}<b>omp-lb assistant</b><p>I can analyze everything this dashboard sees — quota &amp; accounts, cost per model, your full session history — and take you straight to it.</p></div>`
     : chat.msgs.map(chatMsgHtml).join("")) + chatLiveHtml() +
     (chat.err ? `<div class="chat-msg err"><span>${esc(chat.err)}</span><button class="btn sm" id="chatRetry">Retry</button></div>` : "");
-  const sug = document.getElementById("chatSug");
-  if (sug) { sug.classList.toggle("hidden", !empty); if (empty) sug.innerHTML = chatSuggestions().map((s) => `<button class="chip chat-sug">${esc(s)}</button>`).join(""); }
-  const sendBtn = document.getElementById("chatSendBtn");
-  if (sendBtn) { sendBtn.innerHTML = chat.busy ? icons.stop : icons.send; sendBtn.title = chat.busy ? "Stop" : "Send"; }
-  box.scrollTop = box.scrollHeight;
+  if (u.sug) { u.sug.classList.toggle("hidden", !empty); if (empty) u.sug.innerHTML = chatSuggestions().map((s) => `<button class="chip">${esc(s)}</button>`).join(""); }
+  if (u.send) { u.send.innerHTML = chat.busy ? icons.stop : icons.send; u.send.title = chat.busy ? "Stop" : "Send"; }
+  u.msgs.scrollTop = u.msgs.scrollHeight;
 }
 let chatRaf = 0;
 function chatRenderLive() {
   if (chatRaf) return;
   chatRaf = requestAnimationFrame(() => {
     chatRaf = 0;
-    const el = document.getElementById("chatLive");
+    const el = chat.ui?.msgs?.querySelector("#chatLive");
     if (!el) return chatRender();
     el.outerHTML = chatLiveHtml();
-    const box = document.getElementById("chatMsgs");
-    box.scrollTop = box.scrollHeight;
+    chat.ui.msgs.scrollTop = chat.ui.msgs.scrollHeight;
   });
 }
 
@@ -480,7 +482,7 @@ async function chatSend(text) {
 }
 
 function chatAction(kind, target) {
-  const VIEWS = new Set(["dashboard", "accounts", "sessions", "models", "usage", "system"]);
+  const VIEWS = new Set(["dashboard", "accounts", "sessions", "models", "usage", "system", "chat"]);
   if (kind === "nav") {
     const [view, param] = target.split("/", 2);
     if (VIEWS.has(view)) navigate(view, param || undefined);
@@ -495,54 +497,74 @@ function chatAction(kind, target) {
   }
 }
 
-function initChat() {
-  const dock = document.createElement("div");
-  dock.id = "chatDock";
-  dock.innerHTML = `
-    <div class="chat-panel hidden" id="chatPanel">
-      <div class="chat-head">${icons.chat}<b>Assistant</b><span class="grow"></span>
-        <select class="input" id="chatModel" title="Model"></select>
-        <button class="icon-btn sm" id="chatMax" title="Expand">${icons.expand}</button>
-        <button class="icon-btn sm" id="chatClear" title="Clear conversation">${icons.trash}</button>
-        <button class="icon-btn sm" id="chatClose" title="Close">${icons.x}</button>
-      </div>
-      <div class="chat-msgs" id="chatMsgs"></div>
-      <div class="chat-sug hidden" id="chatSug"></div>
-      <div class="chat-foot">
-        <textarea class="input" id="chatInp" rows="1" placeholder="Ask about quota, cost, sessions, models…"></textarea>
-        <button class="btn primary chat-send" id="chatSendBtn" title="Send">${icons.send}</button>
-      </div>
-    </div>
-    <button class="chat-fab" id="chatFab" title="Assistant">${icons.chat}</button>`;
-  document.body.appendChild(dock);
-  const $ = (id) => document.getElementById(id);
-  const panel = $("chatPanel"), inp = $("chatInp"), sel = $("chatModel");
-  const submit = () => { const v = inp.value.trim(); if (!v && !chat.busy) return; inp.value = ""; inp.style.height = ""; chatSend(chat.busy ? undefined : v); };
-  $("chatFab").onclick = async () => {
-    chat.open = !chat.open;
-    panel.classList.toggle("hidden", !chat.open);
-    $("chatFab").classList.toggle("on", chat.open);
-    if (chat.open) {
-      chatRender(); inp.focus();
-      try { chatFillModels(sel, await chatLoadModels()); } catch (e) { chat.err = "models: " + e.message; chatRender(); }
+/* Shared chat surface: same markup, events, and state for widget and Chat view. */
+function chatSurface(mode) {
+  const extras = (mode === "widget"
+    ? `<button class="icon-btn sm" data-chat="max" title="Expand">${icons.expand}</button><button class="icon-btn sm" data-chat="clear" title="Clear conversation">${icons.trash}</button><button class="icon-btn sm" data-chat="close" title="Close">${icons.x}</button>`
+    : `<button class="icon-btn sm" data-chat="clear" title="Clear conversation">${icons.trash}</button>`);
+  return `<div class="chat-head">${icons.chat}<b>Assistant</b><span class="grow"></span><select class="input" data-chat="model" title="Model"></select>${extras}</div>
+    <div class="chat-msgs" data-chat="msgs"></div>
+    <div class="chat-sug hidden" data-chat="sug"></div>
+    <div class="chat-foot"><textarea class="input" data-chat="inp" rows="1" placeholder="Ask about quota, cost, sessions, models…"></textarea><button class="btn primary chat-send" data-chat="send" title="Send">${icons.send}</button></div>`;
+}
+function chatAttach(root) {
+  const q = (n) => root.querySelector(`[data-chat="${n}"]`);
+  chat.ui = { root, msgs: q("msgs"), sug: q("sug"), sel: q("model"), inp: q("inp"), send: q("send") };
+  chatRender();
+  chatLoadModels().then((c) => chat.ui?.sel?.isConnected && chatFillModels(chat.ui.sel, c)).catch((e) => { chat.err = "models: " + e.message; chatRender(); });
+}
+function chatSubmit() {
+  const i = chat.ui?.inp;
+  if (!i) return;
+  const v = i.value.trim();
+  if (!v && !chat.busy) return;
+  i.value = ""; i.style.height = "";
+  chatSend(chat.busy ? undefined : v);
+}
+function chatWire(root) {
+  root.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-chat]");
+    if (btn) {
+      const k = btn.dataset.chat;
+      if (k === "send") return chatSubmit();
+      if (k === "clear") { chat.abort?.abort(); chat.msgs = []; chat.err = null; chatSave(); chatRender(); return; }
+      if (k === "max") { chat.max = !chat.max; root.classList.toggle("max", chat.max); return; }
+      if (k === "close") return chatWidgetToggle(false);
     }
-  };
-  $("chatClose").onclick = () => $("chatFab").click();
-  $("chatMax").onclick = () => { chat.max = !chat.max; panel.classList.toggle("max", chat.max); };
-  $("chatClear").onclick = () => { chat.abort?.abort(); chat.msgs = []; chat.err = null; chatSave(); chatRender(); };
-  sel.onchange = () => { chat.model = sel.value; chatSave(); };
-  $("chatSendBtn").onclick = submit;
-  inp.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
-  inp.addEventListener("input", () => { inp.style.height = ""; inp.style.height = Math.min(inp.scrollHeight, 110) + "px"; });
-  panel.addEventListener("click", (e) => {
     const act = e.target.closest(".chat-act");
     if (act) return chatAction(act.dataset.kind, act.dataset.target);
-    const sug = e.target.closest(".chat-sug");
+    const sug = e.target.closest(".chat-sug .chip");
     if (sug && !chat.busy) return chatSend(sug.textContent);
     const cp = e.target.closest(".chat-copy");
     if (cp) { navigator.clipboard?.writeText(chat.msgs[+cp.dataset.i]?.content || "").then(() => toast("copied")); return; }
     if (e.target.closest("#chatRetry")) { chat.err = null; chatSend(); }
   });
+  root.addEventListener("keydown", (e) => { if (e.target.dataset?.chat === "inp" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); chatSubmit(); } });
+  root.addEventListener("input", (e) => { if (e.target.dataset?.chat === "inp") { e.target.style.height = ""; e.target.style.height = Math.min(e.target.scrollHeight, 110) + "px"; } });
+  root.addEventListener("change", (e) => { if (e.target.dataset?.chat === "model") { chat.model = e.target.value; chatSave(); } });
+}
+let chatDock = null, chatPanel = null;
+function chatWidgetToggle(open) {
+  chat.open = open ?? !chat.open;
+  chatPanel.classList.toggle("hidden", !chat.open);
+  chatDock.querySelector(".chat-fab").classList.toggle("on", chat.open);
+  if (chat.open) { chatAttach(chatPanel); chat.ui.inp.focus(); }
+}
+function initChat() {
+  chatDock = document.createElement("div");
+  chatDock.id = "chatDock";
+  chatDock.innerHTML = `<div class="chat-panel hidden" id="chatPanel">${chatSurface("widget")}</div><button class="chat-fab" title="Assistant (also: Chat tab)">${icons.chat}</button>`;
+  document.body.appendChild(chatDock);
+  chatPanel = chatDock.querySelector("#chatPanel");
+  chatWire(chatPanel);
+  chatDock.querySelector(".chat-fab").onclick = () => chatWidgetToggle();
+}
+// Full-page surface for views/chat.js — shares state, history, and stream with the widget.
+export function mountChat(root) {
+  root.innerHTML = chatSurface("page");
+  chatWire(root);
+  chatAttach(root);
+  chat.ui.inp.focus();
 }
 
 /* ---------------- boot ---------------- */

@@ -341,9 +341,20 @@ pre.code { background: var(--bg2); border: 1px solid var(--border); border-radiu
 .chat-fab svg { width: 20px; height: 20px; }
 .chat-fab:hover { background: var(--primary-strong); }
 .chat-fab.on { transform: scale(.95); }
-.chat-panel { width: min(420px, calc(100vw - 28px)); height: min(600px, calc(100vh - 60px)); background: var(--card); border: 1px solid var(--border2); border-radius: 12px; box-shadow: var(--shadow-lg), var(--card-hl); display: flex; flex-direction: column; overflow: hidden; animation: chatIn .16s ease; }
-.chat-panel.max { width: min(780px, calc(100vw - 28px)); height: calc(100vh - 60px); }
+.chat-panel { width: min(420px, calc(100vw - 28px)); height: min(600px, calc(100vh - var(--header-h) - 44px)); background: var(--card); border: 1px solid var(--border2); border-radius: 12px; box-shadow: var(--shadow-lg), var(--card-hl); display: flex; flex-direction: column; overflow: hidden; animation: chatIn .16s ease; }
+.chat-panel.max { width: min(820px, calc(100vw - 28px)); height: calc(100vh - var(--header-h) - 44px); }
 .chat-panel.hidden { display: none; }
+.chat-page { display: flex; flex-direction: column; height: calc(100vh - var(--header-h) - 158px); min-height: 420px; max-width: 920px; margin: 0 auto; background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.chat-page .chat-msgs { padding: 18px 20px; }
+.chat-page .chat-head select.input { max-width: 220px; }
+/* zero state (page): hero + composer + chips as one centered stack — no dead void */
+.chat-page.zero .chat-msgs { flex: none; margin-top: auto; }
+.chat-page.zero .chat-hello { margin: 0 auto; max-width: 460px; gap: 10px; }
+.chat-page.zero .chat-hello svg { width: 34px; height: 34px; }
+.chat-page.zero .chat-hello b { font-size: 17px; letter-spacing: -.02em; }
+.chat-page.zero .chat-foot { order: 2; border-top: 0; background: transparent; width: min(680px, 100%); margin: 0 auto; padding-top: 20px; }
+.chat-page.zero .chat-foot textarea.input { font-size: 13.5px; padding: 11px 14px; }
+.chat-page.zero .chat-sug { order: 3; margin: 0 auto auto; justify-content: center; width: min(680px, 100%); padding: 14px 16px 0; }
 @keyframes chatIn { from { opacity: 0; transform: translateY(8px) scale(.98); } }
 .chat-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--border); background: var(--card2); flex: none; }
 .chat-head > svg { width: 15px; height: 15px; color: var(--primary); flex: none; }

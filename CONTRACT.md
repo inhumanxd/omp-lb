@@ -41,6 +41,7 @@ Utility: `.mono`, `.tnum`, `.trunc`, `.clamp2`, `.pii` (blurred when privacy on)
 - `/api/backups` → {backups:[{name,size,mtime(ms)}],backupDir}
 - `/api/chat` (POST {model,messages:[{role:'user'|'assistant',content}]}) → SSE stream of `data: {t}` events: `delta{text}`, `status{text}`, `tool{name,path,intent}`, `tool_end{ok}`, then `done{reply,usage,ms}` or `error{message}`. Spawns the omp CLI with chat-ext.mjs (read-only `lb` tool locked to the GET endpoints above). Used only by the chat widget in app.js, not by view modules.
 - Sessions view param: `#sessions/<sessionId>` selects a session; `#sessions/q=<term>` prefills the prompt search instead.
+- Views: dashboard, accounts, sessions, models, usage, system, chat. The chat view is a thin shell over `mountChat(root)` exported by app.js — the full-page twin of the floating widget (shared state/stream).
 
 ## Rules
 - Match the existing look. Study public/views/accounts.js and public/views/dashboard.js as the canonical pattern.
