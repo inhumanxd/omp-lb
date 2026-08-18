@@ -351,6 +351,10 @@ pre.code { background: var(--bg2); border: 1px solid var(--border); border-radiu
 .chat-rail { width: 248px; flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); background: var(--card2); }
 .chat-rail-h { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); flex: none; }
 .chat-rail-h b { font-size: 12.5px; font-weight: 620; }
+.chat-new { margin: 8px 8px 2px; width: calc(100% - 16px); justify-content: flex-start; gap: 6px; }
+.chat-new svg { width: 13px; height: 13px; }
+.chat-sess .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent); animation: chatPulse 1.2s infinite; flex: none; }
+.chat-sess.live .m { display: none; }
 .chat-rail-list { flex: 1; overflow-y: auto; padding: 6px; }
 .chat-sess { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 8px 10px; border: 0; background: transparent; color: inherit; font: inherit; border-radius: var(--radius-sm); cursor: pointer; }
 .chat-sess:hover { background: var(--muted2); }

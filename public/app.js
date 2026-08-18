@@ -307,13 +307,14 @@ function palToggle(open) {
 // server-side; buttons it proposes ([[nav|filter|act]]) run only on user click.
 const CHAT_KEY = "omp-lb-chats";
 const CHAT_LEGACY = "omp-lb-chat";
-const chat = { sessions: [], active: null, model: null, open: false, max: false, busy: false, err: null, live: null, catalog: null, abort: null, ui: null, rail: null };
+const chat = { sessions: [], active: null, model: null, open: false, max: false, catalog: null, ui: null, rail: null };
 const chatId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 const chatTitle = (msgs) => {
   const t = (msgs.find((m) => m.role === "user")?.content || "").replace(/\s+/g, " ").trim();
   return t ? t.slice(0, 56) : "New chat";
 };
-function chatBlank() { return { id: chatId(), title: "New chat", updated: Date.now(), msgs: [] }; }
+const chatBusy = (s = chatSess()) => !!(s.abort || s.live);
+function chatBlank() { return { id: chatId(), title: "New chat", updated: Date.now(), msgs: [], live: null, err: null }; }
 function chatSess() {
   let s = chat.sessions.find((x) => x.id === chat.active);
   if (!s) { s = chatBlank(); chat.sessions.unshift(s); chat.active = s.id; }
@@ -326,13 +327,13 @@ function chatLoad() {
     try {
       const old = JSON.parse(sessionStorage.getItem(CHAT_LEGACY) || "{}");
       if (old.msgs?.length || old.model) {
-        const s = { id: chatId(), title: chatTitle(old.msgs || []), updated: Date.now(), msgs: old.msgs || [] };
+        const s = { ...chatBlank(), title: chatTitle(old.msgs || []), msgs: old.msgs || [] };
         data = { model: old.model || null, active: s.id, sessions: [s] };
       }
     } catch {}
   }
   if (data?.sessions?.length) {
-    chat.sessions = data.sessions;
+    chat.sessions = data.sessions.map((s) => ({ ...s, live: null, err: null, abort: null }));
     chat.active = data.sessions.some((s) => s.id === data.active) ? data.active : data.sessions[0].id;
     chat.model = data.model || null;
   } else {
@@ -341,66 +342,65 @@ function chatLoad() {
     chat.active = s.id;
   }
 }
-function chatSave() {
-  const s = chatSess();
-  s.title = chatTitle(s.msgs);
-  s.updated = Date.now();
+function chatPersist() {
   try {
     localStorage.setItem(CHAT_KEY, JSON.stringify({
       active: chat.active, model: chat.model,
-      sessions: chat.sessions.slice(0, 40).map((x) => ({ ...x, msgs: x.msgs.slice(-60) })),
+      sessions: chat.sessions.slice(0, 40).map((x) => ({
+        id: x.id, title: x.title || chatTitle(x.msgs), updated: x.updated, msgs: x.msgs.slice(-60),
+      })),
     }));
   } catch {}
   chatRenderRail();
 }
+function chatTouch(s) {
+  s.title = chatTitle(s.msgs);
+  s.updated = Date.now();
+  chatPersist();
+}
+function chatStop(s) { s?.abort?.abort(); }
 function chatSetHash(id) {
   if (current.id !== "chat") return;
   const h = "#chat/" + encodeURIComponent(id);
   if (location.hash !== h) history.replaceState(null, "", h);
 }
 function chatNew() {
-  if (chat.busy) chat.abort?.abort();
   const cur = chatSess();
-  if (!cur.msgs.length && !chat.live) { chat.ui?.inp?.focus(); return; }
+  if (!cur.msgs.length && !cur.live) { chat.ui?.inp?.focus(); return; }
   const s = chatBlank();
   chat.sessions.unshift(s);
   chat.active = s.id;
-  chat.err = null;
-  chat.live = null;
-  chatSave(); chatRender();
+  chatPersist(); chatRender();
   chatSetHash(s.id);
   chat.ui?.inp?.focus();
 }
 function chatSwitch(id) {
   if (!id || id === chat.active) return;
   if (!chat.sessions.some((s) => s.id === id)) return;
-  if (chat.busy) chat.abort?.abort();
   chat.active = id;
-  chat.err = null;
-  chat.live = null;
-  chatSave(); chatRender();
+  chatPersist(); chatRender();
   chatSetHash(id);
 }
 function chatDelete(id) {
   const i = chat.sessions.findIndex((s) => s.id === id);
   if (i < 0) return;
-  if (chat.active === id && chat.busy) chat.abort?.abort();
+  chatStop(chat.sessions[i]);
   chat.sessions.splice(i, 1);
   if (!chat.sessions.length) chat.sessions.push(chatBlank());
-  if (chat.active === id) {
-    chat.active = chat.sessions[0].id;
-    chat.err = null;
-    chat.live = null;
-  }
-  chatSave(); chatRender();
+  if (chat.active === id) chat.active = chat.sessions[0].id;
+  chatPersist(); chatRender();
   chatSetHash(chat.active);
 }
 function chatRenderRail() {
   const el = chat.rail;
   if (!el?.isConnected) return;
   const list = [...chat.sessions].sort((a, b) => (b.updated || 0) - (a.updated || 0));
-  el.innerHTML = `<div class="chat-rail-h"><b>Chats</b><span class="grow"></span><button class="icon-btn sm" data-chat="new" title="New chat">${icons.plus}</button></div>
-    <div class="chat-rail-list">${list.map((s) => `<button class="chat-sess${s.id === chat.active ? " on" : ""}" data-sid="${esc(s.id)}"><span class="t">${esc(s.title || "New chat")}</span><span class="m">${fmt.rel(s.updated)}</span><span class="icon-btn sm del" data-del="${esc(s.id)}" title="Delete">${icons.x}</span></button>`).join("")}</div>`;
+  el.innerHTML = `<div class="chat-rail-h"><b>Chats</b></div>
+    <button class="btn sm ghost chat-new" data-chat="new">${icons.plus} New chat</button>
+    <div class="chat-rail-list">${list.map((s) => {
+      const live = !!(s.abort || s.live);
+      return `<button class="chat-sess${s.id === chat.active ? " on" : ""}${live ? " live" : ""}" data-sid="${esc(s.id)}">${live ? '<i class="pulse"></i>' : ""}<span class="t">${esc(s.title || "New chat")}</span><span class="m">${fmt.rel(s.updated)}</span><span class="icon-btn sm del" data-del="${esc(s.id)}" title="Delete">${icons.x}</span></button>`;
+    }).join("")}</div>`;
 }
 chatLoad();
 
@@ -499,26 +499,25 @@ function chatMsgHtml(m, idx) {
 }
 
 function chatLiveHtml() {
-  const l = chat.live;
+  const l = chatSess().live;
   if (!l) return "";
   const body = l.content ? `<div class="md">${chatMd(l.content)}</div>` : "";
   const status = l.status || (l.content ? "" : "connecting");
   return `<div class="chat-msg bot streaming" id="chatLive"><div class="mh">${icons.chat}<span>Assistant</span><span class="grow"></span></div>${chatTools(l.tools, true)}${body}${status || !l.content ? `<div class="chat-typing"><span class="dot"></span><span class="dot"></span><span class="dot"></span>${status ? `<i>${esc(status)}…</i>` : ""}</div>` : ""}</div>`;
 }
 
-// chat.ui points at the active surface (widget panel or the Chat view page).
 function chatRender() {
   const u = chat.ui;
   if (!u?.msgs?.isConnected) return;
-  const msgs = chatSess().msgs;
-  const empty = !msgs.length && !chat.live;
+  const sess = chatSess();
+  const empty = !sess.msgs.length && !sess.live;
   u.root.classList.toggle("zero", empty);
   u.msgs.innerHTML = (empty
     ? `<div class="chat-hello">${icons.chat}<b>omp-lb assistant</b><p>I can analyze everything this dashboard sees — quota &amp; accounts, cost per model, your full session history — and take you straight to it.</p></div>`
-    : msgs.map(chatMsgHtml).join("")) + chatLiveHtml() +
-    (chat.err ? `<div class="chat-msg err"><span>${esc(chat.err)}</span><button class="btn sm" id="chatRetry">Retry</button></div>` : "");
+    : sess.msgs.map(chatMsgHtml).join("")) + chatLiveHtml() +
+    (sess.err ? `<div class="chat-msg err"><span>${esc(sess.err)}</span><button class="btn sm" id="chatRetry">Retry</button></div>` : "");
   if (u.sug) { u.sug.classList.toggle("hidden", !empty); if (empty) u.sug.innerHTML = chatSuggestions().map((s) => `<button class="chip">${esc(s)}</button>`).join(""); }
-  if (u.send) { u.send.innerHTML = chat.busy ? icons.stop : icons.send; u.send.title = chat.busy ? "Stop" : "Send"; }
+  if (u.send) { u.send.innerHTML = chatBusy(sess) ? icons.stop : icons.send; u.send.title = chatBusy(sess) ? "Stop" : "Send"; }
   u.msgs.scrollTop = u.msgs.scrollHeight;
   chatRenderRail();
 }
@@ -578,19 +577,19 @@ function chatFillModels(sel, { provs, def }) {
   chat.model = sel.value;
 }
 
-async function chatSend(text) {
-  if (chat.busy) { chat.abort?.abort(); return; }
-  const sess = chatSess();
-  chat.err = null;
+async function chatSend(text, sess = chatSess()) {
+  if (sess.abort) { sess.abort.abort(); return; }
+  sess.err = null;
   if (text != null) sess.msgs.push({ role: "user", content: text });
   if (!sess.msgs.length || sess.msgs[sess.msgs.length - 1].role !== "user") return;
-  chat.busy = true;
-  chat.live = { content: "", tools: [], status: "" };
-  chat.abort = new AbortController();
-  chatSave(); chatRender();
+  sess.live = { content: "", tools: [], status: "" };
+  sess.abort = new AbortController();
+  chatTouch(sess);
+  if (sess.id === chat.active) chatRender();
+  else chatRenderRail();
   try {
     const res = await fetch("/api/chat", {
-      method: "POST", headers: { "content-type": "application/json" }, signal: chat.abort.signal,
+      method: "POST", headers: { "content-type": "application/json" }, signal: sess.abort.signal,
       body: JSON.stringify({ model: chat.model, messages: sess.msgs.map(({ role, content }) => ({ role, content })) }),
     });
     if (!res.ok || !res.body) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
@@ -605,24 +604,27 @@ async function chatSend(text) {
         const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
         if (!chunk.startsWith("data: ")) continue;
         let ev; try { ev = JSON.parse(chunk.slice(6)); } catch { continue; }
-        if (ev.t === "delta") { chat.live.content += ev.text; chat.live.status = ""; }
-        else if (ev.t === "status") chat.live.status = ev.text || "";
-        else if (ev.t === "tool") { chat.live.tools.push({ path: ev.path, name: ev.name, intent: ev.intent, ok: null }); chat.live.status = ""; }
-        else if (ev.t === "tool_end") { const t = chat.live.tools.findLast((x) => x.ok === null); if (t) t.ok = ev.ok !== false; }
+        if (ev.t === "delta") { sess.live.content += ev.text; sess.live.status = ""; }
+        else if (ev.t === "status") sess.live.status = ev.text || "";
+        else if (ev.t === "tool") { sess.live.tools.push({ path: ev.path, name: ev.name, intent: ev.intent, ok: null }); sess.live.status = ""; }
+        else if (ev.t === "tool_end") { const t = sess.live.tools.findLast((x) => x.ok === null); if (t) t.ok = ev.ok !== false; }
         else if (ev.t === "done") final = ev;
         else if (ev.t === "error") throw new Error(ev.message);
-        chatRenderLive();
+        if (sess.id === chat.active) chatRenderLive();
+        else chatRenderRail();
       }
     }
     if (!final) throw new Error("stream ended without a reply");
-    sess.msgs.push({ role: "assistant", content: final.reply, tools: chat.live.tools, usage: final.usage || null });
+    sess.msgs.push({ role: "assistant", content: final.reply, tools: sess.live.tools, usage: final.usage || null });
   } catch (e) {
     if (e.name === "AbortError") {
-      if (chat.live?.content) sess.msgs.push({ role: "assistant", content: chat.live.content + "\n\n*(stopped)*", tools: chat.live.tools });
-    } else chat.err = e.message;
+      if (sess.live?.content) sess.msgs.push({ role: "assistant", content: sess.live.content + "\n\n*(stopped)*", tools: sess.live.tools });
+    } else sess.err = e.message;
   }
-  chat.busy = false; chat.live = null; chat.abort = null;
-  chatSave(); chatRender();
+  sess.live = null; sess.abort = null;
+  chatTouch(sess);
+  if (sess.id === chat.active) chatRender();
+  else chatRenderRail();
 }
 
 function chatAction(kind, target) {
@@ -656,15 +658,16 @@ function chatAttach(root) {
   const q = (n) => root.querySelector(`[data-chat="${n}"]`);
   chat.ui = { root, msgs: q("msgs"), sug: q("sug"), sel: q("model"), inp: q("inp"), send: q("send") };
   chatRender();
-  chatLoadModels().then((c) => chat.ui?.sel?.isConnected && chatFillModels(chat.ui.sel, c)).catch((e) => { chat.err = "models: " + e.message; chatRender(); });
+  chatLoadModels().then((c) => chat.ui?.sel?.isConnected && chatFillModels(chat.ui.sel, c)).catch((e) => { chatSess().err = "models: " + e.message; chatRender(); });
 }
 function chatSubmit() {
   const i = chat.ui?.inp;
   if (!i) return;
+  const sess = chatSess();
   const v = i.value.trim();
-  if (!v && !chat.busy) return;
+  if (!v && !chatBusy(sess)) return;
   i.value = ""; i.style.height = "";
-  chatSend(chat.busy ? undefined : v);
+  chatSend(chatBusy(sess) ? undefined : v, sess);
 }
 function chatWire(root) {
   root.addEventListener("click", (e) => {
@@ -683,10 +686,10 @@ function chatWire(root) {
     const act = e.target.closest(".chat-act");
     if (act) return chatAction(act.dataset.kind, act.dataset.target);
     const sug = e.target.closest(".chat-sug .chip");
-    if (sug && !chat.busy) return chatSend(sug.textContent);
+    if (sug && !chatBusy()) return chatSend(sug.textContent);
     const cp = e.target.closest(".chat-copy");
     if (cp) { navigator.clipboard?.writeText(chatSess().msgs[+cp.dataset.i]?.content || "").then(() => toast("copied")); return; }
-    if (e.target.closest("#chatRetry")) { chat.err = null; chatSend(); }
+    if (e.target.closest("#chatRetry")) { chatSess().err = null; chatSend(); }
   });
   root.addEventListener("keydown", (e) => { if (e.target.dataset?.chat === "inp" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); chatSubmit(); } });
   root.addEventListener("input", (e) => { if (e.target.dataset?.chat === "inp") { e.target.style.height = ""; e.target.style.height = Math.min(e.target.scrollHeight, 110) + "px"; } });
