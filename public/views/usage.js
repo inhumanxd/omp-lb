@@ -1,5 +1,5 @@
 // Usage: spend over a selectable date range/granularity, by model, activity, and per-account quota.
-import { api, fmt, ui, icons, navigate, acctName, accountStatus, quotaBars } from "../app.js";
+import { api, fmt, ui, icons, navigate, acctName, accountStatus, quotaBars, providerLabel, healthRank } from "../app.js";
 
 const LS = "omp-lb-usage";
 const RANGES = [["7D", 7], ["30D", 30], ["90D", 90], ["1Y", 365], ["All", null]];
@@ -96,7 +96,7 @@ function accountCard(a, i) {
   return `<div class="card pad hoverable" data-go="${a.id}" style="cursor:pointer">
     <div class="row"><span class="sw" style="width:9px;height:9px;border-radius:3px;background:${ui.providerColor(a.provider, i)}"></span>
       <b class="pii trunc" style="flex:1">${fmt.esc(acctName(a))}</b>${ui.badge(st.kind, st.label)}</div>
-    <div style="color:var(--mut);font-size:12px;margin:6px 0 12px">${fmt.esc(a.provider)}${a.quotaFetchedAt ? " · updated " + fmt.rel(a.quotaFetchedAt) : ""}</div>
+    <div style="color:var(--mut);font-size:12px;margin:6px 0 12px">${fmt.esc(providerLabel(a.provider))}${a.quotaFetchedAt ? " · updated " + fmt.rel(a.quotaFetchedAt) : ""}</div>
     ${quotaBars(a.quota)}
   </div>`;
 }
@@ -109,7 +109,7 @@ export async function render() {
     <div id="u-dyn">${dynamic()}</div>
     <div class="note" style="margin-top:12px">${icons.usage} Real spend recorded by omp per assistant message (incl. subagents). Quota below is live, not range-filtered.</div>
     <h2 class="sect-lbl" style="margin:24px 0 12px">Account quota</h2>
-    <div class="grid cols-2">${ACCTS.map((a, i) => accountCard(a, i)).join("") || ui.empty("No accounts.")}</div>`;
+    <div class="grid cols-2">${[...ACCTS].sort((a, b) => healthRank(a) - healthRank(b) || acctName(a).localeCompare(acctName(b))).map((a, i) => accountCard(a, i)).join("") || ui.empty("No accounts.")}</div>`;
 }
 
 export function mount(root) {

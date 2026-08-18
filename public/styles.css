@@ -68,6 +68,7 @@ html[data-theme="dark"][data-accent="celestial"] {
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
+html { scroll-padding-top: calc(var(--header-h) + 12px); }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 400 13.5px/1.55 var(--font); letter-spacing: -.008em;
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
@@ -158,7 +159,10 @@ body.chat-full .frame { height: 100vh; overflow: hidden; }
 .cols-2 { grid-template-columns: 1fr 1fr; }
 @media (max-width: 960px) { .cols-4, .cols-3, .cols-2 { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 600px) { .cols-4, .cols-3, .cols-2 { grid-template-columns: 1fr; } }
-.sect-lbl { font-size: 10.5px; font-weight: 620; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); margin: 0 0 10px; }
+.sect-lbl { font-size: 10.5px; font-weight: 620; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); margin: 0 0 10px; scroll-margin-top: calc(var(--header-h) + 16px); }
+.dash-filters { display: flex; gap: 6px; flex-wrap: wrap; }
+.dash-filters .chip { cursor: pointer; background: transparent; border: 1px solid var(--border); color: var(--mut); }
+.dash-filters .chip.on, .dash-filters .chip:hover { background: var(--primary-soft); border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); color: var(--fg); }
 
 /* ---------------- cards ---------------- */
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow), var(--card-hl); position: relative; }

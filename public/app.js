@@ -98,6 +98,16 @@ export function accountStatus(a) {
   if (a.expired) return { kind: "amber", label: "token expired" };
   return { kind: "green", label: "active" };
 }
+export function providerLabel(p) {
+  const s = String(p || "");
+  const host = /https?:\/\/([^/]+)/.exec(s);
+  if (host) return "mcp · " + host[1].replace(/^www\./, "");
+  return s;
+}
+export function healthRank(a) {
+  const st = accountStatus(a).label;
+  return st === "limited" ? 0 : a.disabled ? 2 : 1;
+}
 export const acctName = (a) => a.email || a.accountId || a.identityKey || ("cred #" + a.id);
 
 // Render omp's cached quota windows for an account as labelled bars.
