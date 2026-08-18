@@ -432,6 +432,7 @@ function chatMdBlocks(text) {
   const isDiv = (l) => isRow(l) && /^[|\s:-]+$/.test(l.trim()) && l.includes("-");
   const cells = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
   const UL = /^[-*•]\s+/, OL = /^\d+[.)]\s+/, HR = /^(-{3,}|\*{3,}|_{3,})$/;
+  const isAct = (l) => { const s = l.trim(); return s && !s.replace(/\[\[(nav|filter|act):[^|\]]+\|[^\]]+\]\]/g, "").trim(); };
   let out = "", i = 0;
   while (i < lines.length) {
     const t = lines[i].trim();
@@ -446,9 +447,16 @@ function chatMdBlocks(text) {
       out += `<div class="md-tbl"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
       continue;
     }
+    if (isRow(t)) { out += `<p>${chatInline(t)}</p>`; i++; continue; }
     const hd = /^(#{1,4})\s+(.*)$/.exec(t);
     if (hd) { out += `<div class="h h${hd[1].length}">${chatInline(hd[2])}</div>`; i++; continue; }
     if (HR.test(t)) { out += "<hr>"; i++; continue; }
+    if (isAct(t)) {
+      const bits = [];
+      while (i < lines.length && isAct(lines[i])) { bits.push(chatInline(lines[i].trim())); i++; }
+      out += `<div class="chat-btns">${bits.join("")}</div>`;
+      continue;
+    }
     if (t.startsWith(">")) {
       const q = [];
       while (i < lines.length && lines[i].trim().startsWith(">")) { q.push(lines[i].trim().replace(/^>\s?/, "")); i++; }
@@ -465,9 +473,10 @@ function chatMdBlocks(text) {
     const para = [];
     while (i < lines.length) {
       const lt = lines[i].trim();
-      if (!lt || isRow(lt) || /^#{1,4}\s/.test(lt) || UL.test(lt) || OL.test(lt) || lt.startsWith(">") || HR.test(lt)) break;
+      if (!lt || isRow(lt) || /^#{1,4}\s/.test(lt) || UL.test(lt) || OL.test(lt) || lt.startsWith(">") || HR.test(lt) || isAct(lt)) break;
       para.push(lt); i++;
     }
+    if (!para.length) { i++; continue; }
     out += `<p>${para.map(chatInline).join("<br>")}</p>`;
   }
   return out;
@@ -693,7 +702,7 @@ function chatWire(root) {
   });
   root.addEventListener("keydown", (e) => { if (e.target.dataset?.chat === "inp" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); chatSubmit(); } });
   root.addEventListener("input", (e) => { if (e.target.dataset?.chat === "inp") { e.target.style.height = ""; e.target.style.height = Math.min(e.target.scrollHeight, 110) + "px"; } });
-  root.addEventListener("change", (e) => { if (e.target.dataset?.chat === "model") { chat.model = e.target.value; chatSave(); } });
+  root.addEventListener("change", (e) => { if (e.target.dataset?.chat === "model") { chat.model = e.target.value; chatPersist(); } });
 }
 let chatDock = null, chatPanel = null;
 function chatWidgetToggle(open) {
