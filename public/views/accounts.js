@@ -28,7 +28,7 @@ function detail(a) {
   const tokenBadge = a.expires == null ? ui.badge("zinc", "no expiry") : ui.badge(a.expired ? "red" : a.expires - Date.now() < 36e5 ? "amber" : "green", "token " + fmt.rel(a.expires));
   return `
     <div class="card-h"><span class="t pii">${fmt.esc(acctName(a))}</span><span class="grow"></span>${ui.badge(st.kind, st.label)}${tokenBadge}</div>
-    <div class="card-b"><div class="sect-lbl">Quota (omp cache${a.quotaFetchedAt ? " · " + fmt.rel(a.quotaFetchedAt) : ""})</div>${quotaBars(a.quota)}</div>
+    <div class="card-b"><div class="sect-lbl">Quota${a.quotaError ? " · re-login to refresh" : (a.quotaFetchedAt ? " · " + fmt.rel(a.quotaFetchedAt) : "")}</div>${quotaBars(a.quota)}</div>
     <div class="card-b" style="border-top:1px solid var(--border)"><div class="sect-lbl">Identity</div>${ui.kv([
       ["Provider", fmt.esc(a.provider)], ["Type", fmt.esc(a.type)], ["Email", `<span class="pii">${fmt.esc(a.email || "—")}</span>`],
       ["Account ID", fmt.esc(a.accountId || "—"), true], ["Identity key", fmt.esc(a.identityKey || "—"), true], ["Row id", String(a.id)],

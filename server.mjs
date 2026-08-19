@@ -139,7 +139,8 @@ function normalizeLimit(l) {
   };
 }
 const LIVE_TTL_MS = 5 * 60 * 1000;
-const liveReports = new Map(); // accountId|email -> { provider, fetchedAt, limits }
+const liveReports = new Map();
+const liveErrors = new Map(); // credential id -> last refresh error
 
 function loadUsageReports() {
   const byAccount = new Map(), byEmail = new Map();
@@ -248,7 +249,12 @@ function needsLiveUsage(a) {
 async function accountsFresh(force = false) {
   const first = listAccounts();
   const stale = first.filter((a) => force ? (a.provider === "anthropic" && (a.hasAccess || a.hasRefresh)) : needsLiveUsage(a));
-  if (stale.length) await Promise.all(stale.map((a) => refreshAnthropic(a.id).catch(() => {})));
+  if (stale.length) {
+    await Promise.all(stale.map(async (a) => {
+      try { await refreshAnthropic(a.id); liveErrors.delete(a.id); }
+      catch (e) { liveErrors.set(a.id, String(e.message || e)); }
+    }));
+  }
   return stale.length ? listAccounts() : first;
 }
 
@@ -270,7 +276,7 @@ function listAccounts() {
       hasAccess: !!d.access, hasRefresh: !!d.refresh, accessMasked: maskToken(d.access), refreshMasked: maskToken(d.refresh),
       expires, expired: expires != null ? expires < now : null,
       createdAt: r.created_at, updatedAt: r.updated_at,
-      quota, quotaFetchedAt: report?.fetchedAt ?? null,
+      quota, quotaFetchedAt: report?.fetchedAt ?? null, quotaError: liveErrors.get(r.id) || null,
     };
   });
 }
