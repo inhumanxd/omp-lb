@@ -110,16 +110,29 @@ export function healthRank(a) {
 }
 export const acctName = (a) => a.email || a.accountId || a.identityKey || ("cred #" + a.id);
 
-// Render omp's cached quota windows for an account as labelled bars.
+// Quota windows: bar = used (Claude-style). Color still tracks remaining.
 export function quotaBars(quota, { compact = false } = {}) {
-  if (!quota || !quota.length) return `<div class="note">No cached quota. omp fetches usage on next request; or clear the usage cache in System.</div>`;
+  if (!quota || !quota.length) return `<div class="note">No quota yet. Refresh in the header, or wait for omp to fetch usage.</div>`;
   return `<div class="quota">${quota.map((l) => {
-    const frac = l.remainingFraction != null ? l.remainingFraction : (l.limit ? (l.remaining ?? 0) / l.limit : null);
-    const color = quotaColor(frac, l.status);
-    const remTxt = l.unit === "percent" ? fmt.pct(frac) : (l.remaining != null && l.limit != null ? `${fmt.num(l.remaining)} / ${fmt.num(l.limit)}` : fmt.pct(frac));
-    const reset = l.resetsAt != null ? `<span class="qreset">resets in ${fmt.until(l.resetsAt)}</span>` : "";
-    const sub = !compact && l.status ? `<div class="qsub">${fmt.esc(l.status)}</div>` : "";
-    return `<div class="qrow"><div class="qhead"><span class="ql">${fmt.esc(l.label || l.windowLabel || l.id)}</span><span class="grow"></span>${reset}<span class="qv" style="color:${color}">${remTxt}</span></div>${ui.bar(frac, color)}${sub}</div>`;
+    const rem = l.remainingFraction != null ? l.remainingFraction : (l.limit ? (l.remaining ?? 0) / l.limit : null);
+    const used = l.usedFraction != null ? l.usedFraction : (rem != null ? Math.max(0, 1 - rem) : null);
+    const color = quotaColor(rem, l.status);
+    const usedTxt = used != null ? fmt.pct(used) + " used" : "—";
+    const leftTxt = rem != null ? fmt.pct(rem) + " left" : "";
+    const abs = (l.used != null && l.limit != null) ? `${fmt.num(l.used)} / ${fmt.num(l.limit)}` : "";
+    const reset = l.resetsAt != null
+      ? (l.resetsAt - Date.now() > 36e5 * 36
+        ? "Resets " + new Date(l.resetsAt).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })
+        : "Resets in " + fmt.until(l.resetsAt))
+      : "";
+    return `<div class="qrow">
+      <div class="qhead">
+        <div class="qleft"><span class="ql">${fmt.esc(l.label || l.windowLabel || l.id)}</span>${reset ? `<span class="qreset">${esc(reset)}</span>` : ""}</div>
+        <span class="grow"></span>
+        <span class="qnums"><span class="qv" style="color:${color}">${usedTxt}</span>${leftTxt ? `<span class="qavail">${esc(leftTxt)}</span>` : ""}${abs ? `<span class="qavail">${esc(abs)}</span>` : ""}</span>
+      </div>
+      ${ui.bar(used, color)}
+    </div>`;
   }).join("")}</div>`;
 }
 
