@@ -129,7 +129,7 @@ export function toast(msg) { const t = document.getElementById("toast"); t.textC
 /* ---------------- store ---------------- */
 export const store = {
   overview: null,
-  async load() { this.overview = await api("/api/overview"); return this.overview; },
+  async load(force) { this.overview = await api("/api/overview" + (force ? "?refresh=1" : "")); return this.overview; },
   get accounts() { return this.overview?.accounts?.list || []; },
 };
 
@@ -744,7 +744,7 @@ export function mountChat(root, param) {
 }
 
 /* ---------------- boot ---------------- */
-async function reload() { await store.load(); await refreshStatusbar(); await route(); }
+async function reload() { await store.load(true); await refreshStatusbar(); await route(); toast("quota refreshed"); }
 function boot() {
   buildNav();
   applyTheme(); applyBlur(); applyAccent();

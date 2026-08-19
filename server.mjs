@@ -209,9 +209,9 @@ function needsLiveUsage(a) {
   if (!a.quotaFetchedAt || !a.quota.length) return true;
   return Date.now() - a.quotaFetchedAt > LIVE_TTL_MS;
 }
-async function accountsFresh() {
+async function accountsFresh(force = false) {
   const first = listAccounts();
-  const stale = first.filter(needsLiveUsage);
+  const stale = first.filter((a) => force ? (a.provider === "anthropic" && a.hasAccess) : needsLiveUsage(a));
   if (stale.length) await Promise.all(stale.map((a) => refreshAnthropic(a.id).catch(() => {})));
   return stale.length ? listAccounts() : first;
 }
@@ -505,8 +505,8 @@ function ompPids() {
     return o ? o.split(/\s+/) : [];
   } catch { return []; }
 }
-async function overview() {
-  const accounts = await accountsFresh();
+async function overview(force = false) {
+  const accounts = await accountsFresh(force);
   const active = accounts.filter((a) => !a.disabled).length;
   const provs = [...new Set(accounts.map((a) => a.provider))];
   const scan = scanSessions();
@@ -543,13 +543,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && !p.startsWith("/api/")) return serveStatic(res, p);
 
     if (req.method === "GET") {
-      if (p === "/api/overview") return send(res, 200, await overview());
-      if (p === "/api/accounts") return send(res, 200, { accounts: await accountsFresh() });
+      if (p === "/api/overview") return send(res, 200, await overview(u.searchParams.get("refresh") === "1"));
+      if (p === "/api/accounts") return send(res, 200, { accounts: await accountsFresh(u.searchParams.get("refresh") === "1") });
       if (p === "/api/sessions") return send(res, 200, listSessions({ limit: +u.searchParams.get("limit") || 60, offset: +u.searchParams.get("offset") || 0, q: u.searchParams.get("q") || "" }));
       if (p.startsWith("/api/sessions/")) { const d = sessionDetail(decodeURIComponent(p.slice("/api/sessions/".length))); return d ? send(res, 200, d) : send(res, 404, { error: "session not found" }); }
       if (p === "/api/search") return send(res, 200, searchHistory(u.searchParams.get("q") || ""));
       if (p === "/api/models") return send(res, 200, listModels());
-      if (p === "/api/usage") return send(res, 200, { accounts: await accountsFresh(), modelUsage: q(agentDb, "SELECT model_key modelKey, last_used_at lastUsedAt FROM model_usage ORDER BY last_used_at DESC"), activity: activityByDay(14) });
+      if (p === "/api/usage") return send(res, 200, { accounts: await accountsFresh(u.searchParams.get("refresh") === "1"), modelUsage: q(agentDb, "SELECT model_key modelKey, last_used_at lastUsedAt FROM model_usage ORDER BY last_used_at DESC"), activity: activityByDay(14) });
       if (p === "/api/cost") return send(res, 200, costReport());
       if (p === "/api/cache") return send(res, 200, { entries: listCache() });
       if (p === "/api/config") return send(res, 200, readConfig());

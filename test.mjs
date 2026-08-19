@@ -314,6 +314,8 @@ try {
   const ov = await get("/api/overview");
   ok(ov.accounts.total === 0 && ov.sessions.total === 0, `empty: overview renders with zero data`);
   ok(ov.has.history === false && ov.has.models === false, `empty: missing sidecar dbs reported, not fatal`);
+  const forced = await get("/api/overview?refresh=1");
+  ok(forced.accounts.total === 0 && !forced.error, `empty: overview?refresh=1 still 200`);
   for (const p of ["/api/accounts", "/api/sessions", "/api/search?q=x", "/api/models", "/api/usage", "/api/cost", "/api/cache", "/api/config", "/api/backups"]) {
     const res = await fetch(srv2.base + p);
     const body = await res.json();
