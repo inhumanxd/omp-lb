@@ -187,6 +187,7 @@ function limitsFromAnthropicUsage(raw) {
   }
   return out;
 }
+const ANTHROPIC_OAUTH_CLIENT = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 async function fetchAnthropicUsage(access) {
   const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
     headers: { Authorization: "Bearer " + access },
@@ -195,23 +196,58 @@ async function fetchAnthropicUsage(access) {
   if (!res.ok) throw new Error("usage " + res.status);
   return res.json();
 }
+async function refreshAnthropicToken(d) {
+  if (!d.refresh) throw new Error("no refresh token");
+  const res = await fetch("https://api.anthropic.com/v1/oauth/token", {
+    method: "POST",
+    headers: { "content-type": "application/json", "anthropic-beta": "oauth-2025-04-20" },
+    body: JSON.stringify({ grant_type: "refresh_token", client_id: ANTHROPIC_OAUTH_CLIENT, refresh_token: d.refresh }),
+    signal: AbortSignal.timeout(8000),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error("token " + res.status);
+  const j = JSON.parse(text);
+  if (!j.access_token) throw new Error("token missing access");
+  return {
+    ...d,
+    access: j.access_token,
+    refresh: j.refresh_token || d.refresh,
+    expires: Date.now() + (j.expires_in || 28800) * 1000 - 5 * 60 * 1000,
+  };
+}
+function saveCredentialData(id, d) {
+  backup();
+  agentDb.prepare(`UPDATE auth_credentials SET data=?, updated_at=${NOW_SQL} WHERE id=?`).run(JSON.stringify(d), id);
+}
 async function refreshAnthropic(id) {
   const row = q1(agentDb, "SELECT data FROM auth_credentials WHERE id=?", id);
   let d = {}; try { d = JSON.parse(row?.data); } catch {}
-  if (!d.access) return;
-  const raw = await fetchAnthropicUsage(d.access);
+  if (!d.access && !d.refresh) return;
+  const expired = typeof d.expires === "number" && d.expires < Date.now();
+  if (expired || !d.access) {
+    d = await refreshAnthropicToken(d);
+    saveCredentialData(id, d);
+  }
+  let raw;
+  try { raw = await fetchAnthropicUsage(d.access); }
+  catch (e) {
+    if (!d.refresh) throw e;
+    d = await refreshAnthropicToken(d);
+    saveCredentialData(id, d);
+    raw = await fetchAnthropicUsage(d.access);
+  }
   const report = { provider: "anthropic", fetchedAt: Date.now(), limits: limitsFromAnthropicUsage(raw).map(normalizeLimit) };
   if (d.accountId) liveReports.set(d.accountId, report);
   if (d.email) liveReports.set(d.email, report);
 }
 function needsLiveUsage(a) {
-  if (a.provider !== "anthropic" || !a.hasAccess) return false;
+  if (a.provider !== "anthropic" || (!a.hasAccess && !a.hasRefresh)) return false;
   if (!a.quotaFetchedAt || !a.quota.length) return true;
   return Date.now() - a.quotaFetchedAt > LIVE_TTL_MS;
 }
 async function accountsFresh(force = false) {
   const first = listAccounts();
-  const stale = first.filter((a) => force ? (a.provider === "anthropic" && a.hasAccess) : needsLiveUsage(a));
+  const stale = first.filter((a) => force ? (a.provider === "anthropic" && (a.hasAccess || a.hasRefresh)) : needsLiveUsage(a));
   if (stale.length) await Promise.all(stale.map((a) => refreshAnthropic(a.id).catch(() => {})));
   return stale.length ? listAccounts() : first;
 }
