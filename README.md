@@ -15,7 +15,7 @@ accounts, quota, sessions, models, and usage from a browser. Zero dependencies, 
   dashboard's GET API — it cannot touch files or change anything by itself; account actions run only when
   you click them.
 
-Quota is read from omp's own cached usage reports — omp-lb does **not** proxy your requests.
+Anthropic quota is fetched live (including disabled accounts) so you can still see remaining windows after you take an account out of rotation. Other providers still use omp's cached usage reports.
 
 ---
 

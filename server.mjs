@@ -138,8 +138,11 @@ function normalizeLimit(l) {
     unit: a.unit || null, status: l.status || null,
   };
 }
+const LIVE_TTL_MS = 5 * 60 * 1000;
+const liveReports = new Map(); // accountId|email -> { provider, fetchedAt, limits }
+
 function loadUsageReports() {
-  const byAccount = new Map(), byProvider = new Map();
+  const byAccount = new Map(), byEmail = new Map();
   for (const r of q(agentDb, "SELECT key, value, expires_at FROM cache WHERE key LIKE 'usage_cache:report:%'")) {
     let v; try { v = JSON.parse(r.value)?.value; } catch { continue; }
     if (!v) continue;
@@ -149,9 +152,68 @@ function loadUsageReports() {
     };
     const m = /account:([0-9a-fA-F-]+)/.exec(r.key);
     if (m) { const p = byAccount.get(m[1]); if (!p || (report.fetchedAt ?? 0) > (p.fetchedAt ?? 0)) byAccount.set(m[1], report); }
-    const pp = byProvider.get(v.provider); if (!pp || (report.fetchedAt ?? 0) > (pp.fetchedAt ?? 0)) byProvider.set(v.provider, report);
+    const em = /(?:^|\|)email:([^|]+)/.exec(r.key);
+    if (em) { const p = byEmail.get(em[1]); if (!p || (report.fetchedAt ?? 0) > (p.fetchedAt ?? 0)) byEmail.set(em[1], report); }
   }
-  return { byAccount, byProvider };
+  return { byAccount, byEmail };
+}
+function pickReport(d, reports) {
+  const live = (d.accountId && liveReports.get(d.accountId)) || (d.email && liveReports.get(d.email));
+  const cached = (d.accountId && reports.byAccount.get(d.accountId)) || (d.email && reports.byEmail.get(d.email));
+  if (live && (!cached || (live.fetchedAt ?? 0) >= (cached.fetchedAt ?? 0))) return live;
+  return cached || null;
+}
+function limitsFromAnthropicUsage(raw) {
+  const pct = (u) => (u == null ? null : Math.max(0, Math.min(1, u / 100)));
+  const win = (id, label, durationMs, block) => {
+    if (!block) return null;
+    const used = pct(block.utilization);
+    return {
+      id, label, status: block.utilization >= 100 ? "exhausted" : "ok",
+      window: { id, label, durationMs, resetsAt: block.resets_at ? Date.parse(block.resets_at) : null },
+      amount: { usedFraction: used, remainingFraction: used == null ? null : Math.max(0, 1 - used), unit: "percent" },
+    };
+  };
+  const out = [
+    win("anthropic:5h", "Claude 5 Hour", 5 * 3600 * 1000, raw.five_hour),
+    win("anthropic:7d", "Claude 7 Day", 7 * 86400 * 1000, raw.seven_day),
+  ].filter(Boolean);
+  for (const lim of raw.limits || []) {
+    const name = lim.scope?.model?.display_name;
+    if (lim.kind !== "weekly_scoped" || !name) continue;
+    out.push(win("anthropic:7d:" + name.toLowerCase(), "Claude 7 Day (" + name + ")", 7 * 86400 * 1000, {
+      utilization: lim.percent, resets_at: lim.resets_at,
+    }));
+  }
+  return out;
+}
+async function fetchAnthropicUsage(access) {
+  const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
+    headers: { Authorization: "Bearer " + access },
+    signal: AbortSignal.timeout(4000),
+  });
+  if (!res.ok) throw new Error("usage " + res.status);
+  return res.json();
+}
+async function refreshAnthropic(id) {
+  const row = q1(agentDb, "SELECT data FROM auth_credentials WHERE id=?", id);
+  let d = {}; try { d = JSON.parse(row?.data); } catch {}
+  if (!d.access) return;
+  const raw = await fetchAnthropicUsage(d.access);
+  const report = { provider: "anthropic", fetchedAt: Date.now(), limits: limitsFromAnthropicUsage(raw).map(normalizeLimit) };
+  if (d.accountId) liveReports.set(d.accountId, report);
+  if (d.email) liveReports.set(d.email, report);
+}
+function needsLiveUsage(a) {
+  if (a.provider !== "anthropic" || !a.hasAccess) return false;
+  if (!a.quotaFetchedAt || !a.quota.length) return true;
+  return Date.now() - a.quotaFetchedAt > LIVE_TTL_MS;
+}
+async function accountsFresh() {
+  const first = listAccounts();
+  const stale = first.filter(needsLiveUsage);
+  if (stale.length) await Promise.all(stale.map((a) => refreshAnthropic(a.id).catch(() => {})));
+  return stale.length ? listAccounts() : first;
 }
 
 // ---- accounts -------------------------------------------------------------
@@ -163,7 +225,7 @@ function listAccounts() {
   return rows.map((r) => {
     let d = {}; try { d = JSON.parse(r.data); } catch {}
     const expires = typeof d.expires === "number" ? d.expires : null;
-    const report = (d.accountId && reports.byAccount.get(d.accountId)) || reports.byProvider.get(r.provider) || null;
+    const report = pickReport(d, reports);
     const quota = (report?.limits || []).slice().sort((a, b) => (a.durationMs ?? 0) - (b.durationMs ?? 0));
     return {
       id: r.id, provider: r.provider, type: r.credential_type,
@@ -443,8 +505,8 @@ function ompPids() {
     return o ? o.split(/\s+/) : [];
   } catch { return []; }
 }
-function overview() {
-  const accounts = listAccounts();
+async function overview() {
+  const accounts = await accountsFresh();
   const active = accounts.filter((a) => !a.disabled).length;
   const provs = [...new Set(accounts.map((a) => a.provider))];
   const scan = scanSessions();
@@ -481,13 +543,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && !p.startsWith("/api/")) return serveStatic(res, p);
 
     if (req.method === "GET") {
-      if (p === "/api/overview") return send(res, 200, overview());
-      if (p === "/api/accounts") return send(res, 200, { accounts: listAccounts() });
+      if (p === "/api/overview") return send(res, 200, await overview());
+      if (p === "/api/accounts") return send(res, 200, { accounts: await accountsFresh() });
       if (p === "/api/sessions") return send(res, 200, listSessions({ limit: +u.searchParams.get("limit") || 60, offset: +u.searchParams.get("offset") || 0, q: u.searchParams.get("q") || "" }));
       if (p.startsWith("/api/sessions/")) { const d = sessionDetail(decodeURIComponent(p.slice("/api/sessions/".length))); return d ? send(res, 200, d) : send(res, 404, { error: "session not found" }); }
       if (p === "/api/search") return send(res, 200, searchHistory(u.searchParams.get("q") || ""));
       if (p === "/api/models") return send(res, 200, listModels());
-      if (p === "/api/usage") return send(res, 200, { accounts: listAccounts(), modelUsage: q(agentDb, "SELECT model_key modelKey, last_used_at lastUsedAt FROM model_usage ORDER BY last_used_at DESC"), activity: activityByDay(14) });
+      if (p === "/api/usage") return send(res, 200, { accounts: await accountsFresh(), modelUsage: q(agentDb, "SELECT model_key modelKey, last_used_at lastUsedAt FROM model_usage ORDER BY last_used_at DESC"), activity: activityByDay(14) });
       if (p === "/api/cost") return send(res, 200, costReport());
       if (p === "/api/cache") return send(res, 200, { entries: listCache() });
       if (p === "/api/config") return send(res, 200, readConfig());
@@ -497,10 +559,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST") {
       const body = await readBody(req);
       const id = Number(body.id);
-      if (p === "/api/account/disable") { disableAcc(id); return send(res, 200, { ok: true, accounts: listAccounts() }); }
-      if (p === "/api/account/enable") { enableAcc(id); return send(res, 200, { ok: true, accounts: listAccounts() }); }
-      if (p === "/api/account/delete") { removeAcc(id); return send(res, 200, { ok: true, accounts: listAccounts() }); }
-      if (p === "/api/account/keep-only") { keepOnly(String(body.provider || ""), id); return send(res, 200, { ok: true, accounts: listAccounts() }); }
+      if (p === "/api/account/disable") { disableAcc(id); return send(res, 200, { ok: true, accounts: await accountsFresh() }); }
+      if (p === "/api/account/enable") { enableAcc(id); return send(res, 200, { ok: true, accounts: await accountsFresh() }); }
+      if (p === "/api/account/delete") { removeAcc(id); return send(res, 200, { ok: true, accounts: await accountsFresh() }); }
+      if (p === "/api/account/keep-only") { keepOnly(String(body.provider || ""), id); return send(res, 200, { ok: true, accounts: await accountsFresh() }); }
       if (p === "/api/account/reveal") return send(res, 200, reveal(id));
       if (p === "/api/cache/delete") { deleteCache(String(body.key || "")); return send(res, 200, { ok: true, entries: listCache() }); }
       if (p === "/api/cache/clear") { clearCache(String(body.scope || "usage")); return send(res, 200, { ok: true, entries: listCache() }); }

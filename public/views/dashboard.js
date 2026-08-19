@@ -15,7 +15,7 @@ function accountCard(x, i) {
   return `<div class="card pad hoverable">
     <div class="row"><span class="sw" style="width:9px;height:9px;border-radius:3px;background:${ui.providerColor(x.provider, i)}"></span>
       <b class="pii trunc" style="flex:1">${fmt.esc(acctName(x))}</b>${ui.badge(st.kind, st.label)}</div>
-    <div class="meta" style="color:var(--mut);font-size:12px;margin:6px 0 12px">${fmt.esc(providerLabel(x.provider))} · ${fmt.esc(x.type)}</div>
+    <div class="meta" style="color:var(--mut);font-size:12px;margin:6px 0 12px">${fmt.esc(providerLabel(x.provider))} · ${fmt.esc(x.type)}${x.quotaFetchedAt ? " · " + fmt.rel(x.quotaFetchedAt) : ""}</div>
     ${quotaBars(x.quota, { compact: true })}
     <div class="row" style="margin-top:12px"><span class="grow" style="flex:1"></span>
       ${x.disabled ? `<button class="btn sm primary" data-act="enable" data-id="${x.id}">Enable</button>` : `<button class="btn sm warn" data-act="disable" data-id="${x.id}">Disable</button>`}
