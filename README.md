@@ -146,6 +146,53 @@ touches your real omp data, and needs no server running beforehand.
 
 ---
 
+## Account balancer (omp extension)
+
+`account-balancer.ts` is an omp extension, separate from the dashboard. It picks which OAuth account each
+omp session uses, so a provider's accounts are used together and none runs out of its 5-hour window — useful
+when several people share the same accounts. It works for any provider whose usage reports have 5h and 7d
+windows (Anthropic, Codex); providers with one account or no usage reports are left to omp.
+
+- **When it picks.** Every new subagent gets its own pick instead of its parent's account. A main session
+  picks at start and again after an hour idle. A `/session pin` is left alone.
+- **How it picks.** Per account: projected 5h use = reported 5h % + the sessions already running on it,
+  weighted by model price (Claude Sonnet and GPT Sol count 1) and scaled down on bigger plans; weekly pace =
+  weekly % used − % of its week already gone. The lowest `max(projected 5h, 50 + pace)` wins. Accounts that
+  are exhausted, have under 15% of a weekly window left, or would pass 85% of their 5h window are skipped;
+  with none left, omp picks as usual.
+- **Status line.** A main session shows its running subagents' accounts as `↳ dev3×2 dev2` through the
+  `status` segment of `statusLine.leftSegments` / `rightSegments`.
+
+Install:
+
+1. Copy `account-balancer.ts` into `~/.omp/agent/extensions/`.
+2. If an account's plan differs from what omp reports, give plan sizes in `~/.omp/agent/account-balancer.json`
+   (relative within a provider; accounts without an entry use the reported plan, `Max 5x` → 5, else 1):
+
+   ```json
+   { "planSize": { "anthropic": { "you@example.com": 10, "teammate@example.com": 5 } } }
+   ```
+
+3. So omp also moves a running session off an account that gets low, give every account a reserve in
+   `~/.omp/agent/config.yml`, equal to the extension's `RESERVE_PCT` (15):
+
+   ```yaml
+   auth:
+     accountPolicies:
+       - provider: anthropic
+         account:
+           email: you@example.com
+         reservePct: 15
+   ```
+
+4. Restart omp.
+
+Running sessions are tracked in `~/.omp/agent/account-balancer.db`, shared by every omp process on the
+machine. The extension uses internal omp APIs (`authStorage.sessions`, `oauth.accounts`, `usage.reports`):
+check it still loads after `omp update`.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
