@@ -21,8 +21,9 @@
  * account hits a limit or its reserve (auth.accountPolicies reservePct).
  * Running sessions are shared across omp processes in ../account-balancer.db.
  * Plan sizes come from ../account-balancer.json (see PLAN_SIZE).
- * Main sessions show their running subagents' accounts as the `subagents`
- * status (statusLine `status` segment).
+ * Main sessions show, through the statusLine `status` segment, their running
+ * subagents' accounts (`↳ dev3×2 dev2`) and the account a session starting now
+ * would get (`next dev2`). Run this file with bun to see that pick per provider.
  *
  * Uses internal authStorage APIs (sessions.get/clear/pin/permits,
  * oauth.accounts, usage.reports): recheck after `omp update`.
@@ -61,6 +62,8 @@ const STALE_MS = 10 * 60 * 1000;
 const PRUNE_MS = 24 * 60 * 60 * 1000;
 const USAGE_TIMEOUT_MS = 5000;
 const STATUS_POLL_MS = 2000;
+/** How often the status line refetches usage reports for its next pick. */
+const STATUS_REPORTS_MS = 60 * 1000;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 type CredentialId = number | string;
@@ -179,23 +182,28 @@ function candidate(id: CredentialId, report: UsageReport, model: Model, now: num
 	return result;
 }
 
-function choose(candidates: Candidate[], load: Map<string, number>, weight: number): Candidate | undefined {
+/** A candidate's projected 5h use and pressure; `skip` says why it cannot take the session. */
+type Ranked = { c: Candidate; fiveHour: number; pressure: number; skip?: string };
+
+/** Every candidate, best first: the eligible ones by pressure, then the skipped ones. */
+function rank(candidates: Candidate[], load: Map<string, number>, weight: number): Ranked[] {
 	const smallestPlan = Math.min(...candidates.map(c => c.size));
-	const ranked = candidates
-		.filter(c => !c.exhausted && c.weeklyLeft >= RESERVE_PCT)
-		.map(c => {
-			const fiveHour = c.fiveHour + (((load.get(c.key) ?? 0) + weight) * LOAD_PCT * smallestPlan) / c.size;
-			return { c, fiveHour, pressure: Math.max(fiveHour, PACE_OFFSET + c.pace) };
-		})
-		.filter(s => s.fiveHour < 100 - RESERVE_PCT);
-	ranked.sort(
+	const ranked = candidates.map((c): Ranked => {
+		const fiveHour = c.fiveHour + (((load.get(c.key) ?? 0) + weight) * LOAD_PCT * smallestPlan) / c.size;
+		let skip: string | undefined;
+		if (c.exhausted) skip = "exhausted";
+		else if (c.weeklyLeft < RESERVE_PCT) skip = `${Math.round(c.weeklyLeft)}% of a weekly window left`;
+		else if (fiveHour >= 100 - RESERVE_PCT) skip = `5h would reach ${Math.round(fiveHour)}%`;
+		return { c, fiveHour, pressure: Math.max(fiveHour, PACE_OFFSET + c.pace), skip };
+	});
+	return ranked.sort(
 		(a, b) =>
+			Number(a.skip !== undefined) - Number(b.skip !== undefined) ||
 			Math.round(a.pressure) - Math.round(b.pressure) ||
 			Math.round(a.fiveHour) - Math.round(b.fiveHour) ||
 			a.c.pace - b.c.pace ||
 			b.c.size - a.c.size,
 	);
-	return ranked[0]?.c;
 }
 
 async function usageReports(auth: AuthStorage, provider: string): Promise<UsageReport[] | null | undefined> {
@@ -209,25 +217,36 @@ async function usageReports(auth: AuthStorage, provider: string): Promise<UsageR
 	}
 }
 
+/** Candidates for the accounts this session may use that have a usage report. */
+function candidatesOf(
+	auth: AuthStorage,
+	provider: string,
+	sessionId: string,
+	reports: UsageReport[],
+	model: Model,
+	now: number,
+): Candidate[] {
+	const result: Candidate[] = [];
+	for (const { credentialId } of auth.oauth.accounts(provider, sessionId)) {
+		if (!auth.sessions.permits(provider, sessionId, credentialId)) continue;
+		const report = reports.find(
+			r => r.provider === provider && String(r.metadata?.credentialId) === String(credentialId),
+		);
+		if (report) result.push(candidate(credentialId, report, model, now));
+	}
+	return result;
+}
+
 async function assign(ctx: ExtensionCtx, sessionId: string): Promise<void> {
 	const model = ctx.model;
 	if (!model) return;
 	const provider = model.provider;
 	const auth = ctx.modelRegistry.authStorage;
-	const accounts = auth.oauth
-		.accounts(provider, sessionId)
-		.filter(account => auth.sessions.permits(provider, sessionId, account.credentialId));
-	if (accounts.length < 2) return;
+	if (auth.oauth.accounts(provider, sessionId).length < 2) return;
 	const reports = await usageReports(auth, provider);
 	if (!reports) return;
 	const now = Date.now();
-	const candidates: Candidate[] = [];
-	for (const { credentialId } of accounts) {
-		const report = reports.find(
-			r => r.provider === provider && String(r.metadata?.credentialId) === String(credentialId),
-		);
-		if (report) candidates.push(candidate(credentialId, report, model, now));
-	}
+	const candidates = candidatesOf(auth, provider, sessionId, reports, model, now);
 	if (candidates.length < 2) return;
 	const weight = weightOf(model);
 	const database = store();
@@ -235,11 +254,11 @@ async function assign(ctx: ExtensionCtx, sessionId: string): Promise<void> {
 	database
 		.transaction(() => {
 			database.query("DELETE FROM live WHERE updated_at < ?").run(now - PRUNE_MS);
-			const pick = choose(candidates, runningLoad(provider, sessionId, now), weight);
-			if (!pick) return;
+			const [best] = rank(candidates, runningLoad(provider, sessionId, now), weight);
+			if (!best || best.skip) return;
 			// Clearing first drops an inherited explicit pin; restoredAtMs records an automatic, warm pin.
 			auth.sessions.clear(provider, sessionId);
-			if (auth.sessions.pin(provider, sessionId, pick.id, { restoredAtMs: now })) touch(ctx, true);
+			if (auth.sessions.pin(provider, sessionId, best.c.id, { restoredAtMs: now })) touch(ctx, true);
 		})
 		.immediate();
 }
@@ -308,19 +327,53 @@ function subagentAccounts(ctx: ExtensionCtx): string | undefined {
 	return `↳ ${labels.join(" ")}`;
 }
 
+/** "next dev2": the account a session starting now would get, as the bun command prints it. */
+function nextAccount(ctx: ExtensionCtx, provider: string, reports: UsageReport[], now: number): string | undefined {
+	const auth = ctx.modelRegistry.authStorage;
+	const sessionId = ctx.sessionManager.getSessionId();
+	const model: Model = { provider, id: "", cost: { output: REFERENCE_OUTPUT_PRICE } };
+	const candidates = candidatesOf(auth, provider, sessionId, reports, model, now);
+	if (candidates.length < 2) return undefined;
+	const [best] = rank(candidates, runningLoad(provider, "", now), weightOf(model));
+	if (!best || best.skip) return "next none";
+	const email = auth.oauth.accounts(provider, sessionId).find(a => String(a.credentialId) === best.c.key)?.email;
+	return `next ${email?.split("@")[0] ?? `#${best.c.key}`}`;
+}
+
+/** Keeps a main session's `subagents` and `next-account` statuses current. */
+function showStatus(ctx: ExtensionCtx): void {
+	const shown = new Map<string, string | undefined>();
+	const reports = new Map<string, { at: number; list: UsageReport[] }>();
+	ctx.setInterval(() => {
+		const now = Date.now();
+		const provider = ctx.model?.provider;
+		const cached = provider === undefined ? undefined : reports.get(provider);
+		if (provider !== undefined && (!cached || now - cached.at > STATUS_REPORTS_MS)) {
+			reports.set(provider, { at: now, list: cached?.list ?? [] });
+			void usageReports(ctx.modelRegistry.authStorage, provider).then(list => {
+				if (list) reports.set(provider, { at: now, list });
+			});
+		}
+		const statuses: [string, string | undefined][] = [
+			["subagents", subagentAccounts(ctx)],
+			[
+				"next-account",
+				provider === undefined ? undefined : nextAccount(ctx, provider, reports.get(provider)?.list ?? [], now),
+			],
+		];
+		for (const [key, text] of statuses) {
+			if (shown.get(key) === text) continue;
+			shown.set(key, text);
+			ctx.ui.setStatus(key, text);
+		}
+	}, STATUS_POLL_MS);
+}
+
 export default function accountBalancer(pi: {
 	on: (event: string, handler: (event: { reason?: string }, ctx: ExtensionCtx) => unknown) => void;
 }) {
 	pi.on("session_start", async (_event, ctx) => {
-		if (ctx.agent.kind === "main" && ctx.hasUI) {
-			let shown: string | undefined;
-			ctx.setInterval(() => {
-				const text = subagentAccounts(ctx);
-				if (text === shown) return;
-				shown = text;
-				ctx.ui.setStatus("subagents", text);
-			}, STATUS_POLL_MS);
-		}
+		if (ctx.agent.kind === "main" && ctx.hasUI) showStatus(ctx);
 		const sessionId = ctx.sessionManager.getSessionId();
 		// A new subagent starts on its parent's account; a revived one already has history.
 		const freshSubagent =
@@ -338,4 +391,44 @@ export default function accountBalancer(pi: {
 	pi.on("session_shutdown", (_event, ctx) => {
 		store().query("DELETE FROM live WHERE session_id = ?").run(ctx.sessionManager.getSessionId());
 	});
+}
+
+/**
+ * `bun ~/.omp/agent/extensions/account-balancer.ts` prints, per provider, the account a session
+ * starting now would get and why the others would not. omp's import never runs this.
+ */
+if (import.meta.main) {
+	const proc = Bun.spawn(["omp", "usage", "--json", "--no-extensions"], { stdout: "pipe", stderr: "inherit" });
+	const usage = (await new Response(proc.stdout).json()) as {
+		reports: UsageReport[];
+		accountsWithoutUsage?: { provider: string; email?: string }[];
+	};
+	const now = Date.now();
+	console.log("A session starting now at Sonnet / GPT Sol price, on the shared windows (model meters such as Fable left out).");
+	for (const provider of new Set(usage.reports.map(report => report.provider))) {
+		const model: Model = { provider, id: "", cost: { output: REFERENCE_OUTPUT_PRICE } };
+		const names = new Map<string, string>();
+		const candidates: Candidate[] = [];
+		for (const report of usage.reports) {
+			const id = report.metadata?.credentialId;
+			if (report.provider !== provider || id === undefined) continue;
+			names.set(String(id), report.metadata?.email?.split("@")[0] ?? `#${id}`);
+			candidates.push(candidate(id, report, model, now));
+		}
+		const load = runningLoad(provider, "", now);
+		const ranked = rank(candidates, load, weightOf(model));
+		const next = ranked[0] && !ranked[0].skip ? ranked[0] : undefined;
+		console.log(`\n${provider} — next session: ${next ? names.get(next.c.key) : "none fits, omp picks"}`);
+		for (const entry of ranked) {
+			const detail = entry.skip
+				? `skipped: ${entry.skip}`
+				: `pressure ${Math.round(entry.pressure)} · 5h ${Math.round(entry.c.fiveHour)}% → ${Math.round(entry.fiveHour)}% · pace ${Math.round(entry.c.pace)}`;
+			const running = (load.get(entry.c.key) ?? 0).toFixed(1);
+			console.log(`  ${entry === next ? "→" : " "} ${(names.get(entry.c.key) ?? entry.c.key).padEnd(16)} ${detail} · running ${running}`);
+		}
+		for (const account of usage.accountsWithoutUsage ?? []) {
+			if (account.provider !== provider) continue;
+			console.log(`    ${(account.email?.split("@")[0] ?? "?").padEnd(16)} skipped: no usage report`);
+		}
+	}
 }

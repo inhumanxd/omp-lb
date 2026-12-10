@@ -160,8 +160,11 @@ windows (Anthropic, Codex); providers with one account or no usage reports are l
   weekly % used − % of its week already gone. The lowest `max(projected 5h, 50 + pace)` wins. Accounts that
   are exhausted, have under 15% of a weekly window left, or would pass 85% of their 5h window are skipped;
   with none left, omp picks as usual.
-- **Status line.** A main session shows its running subagents' accounts as `↳ dev3×2 dev2` through the
-  `status` segment of `statusLine.leftSegments` / `rightSegments`.
+- **Status line.** Through the `status` segment of `statusLine.leftSegments` / `rightSegments`, a main
+  session shows its running subagents' accounts (`↳ dev3×2 dev2`) and the account a session starting now
+  would get (`next dev2`).
+- **Next pick from a shell.** `bun ~/.omp/agent/extensions/account-balancer.ts` prints, per provider, the
+  account a session starting now would get and why each other account would not.
 
 Install:
 
